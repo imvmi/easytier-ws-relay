@@ -11,15 +11,17 @@ const networkDigestRegistry = new Map();
 export function handleHandshake(ws, header, payload, types) {
   try {
     const req = types.HandshakeRequest.decode(payload);
-    try {
-      const dig = req.networkSecretDigrest ? Buffer.from(req.networkSecretDigrest) : Buffer.alloc(0);
-      console.log(`Handshake networkSecretDigest(hex)=${dig.toString('hex')}`);
-    } catch (_) {
-      // ignore
-    }
 
     if (req.magic !== MAGIC) {
       console.error('Invalid magic');
+      ws.close();
+      return;
+    }
+
+    // MY_PEER_ID identifies the server itself; a client must never claim it, or it could
+    // impersonate the server and push forged route updates to other peers.
+    if (req.myPeerId === MY_PEER_ID) {
+      console.error('Rejecting handshake: reserved server peer id');
       ws.close();
       return;
     }
@@ -29,7 +31,8 @@ export function handleHandshake(ws, header, payload, types) {
     const digestHex = clientDigest.toString('hex');
     const existingDigest = networkDigestRegistry.get(clientNetworkName);
     if (existingDigest && existingDigest !== digestHex) {
-      console.error(`Rejecting handshake from ${req.myPeerId}: digest mismatch for network "${clientNetworkName}" (existing=${existingDigest}, incoming=${digestHex})`);
+      // Never log the digests themselves: they are the network's shared authenticator.
+      console.error(`Rejecting handshake from ${req.myPeerId}: network secret digest mismatch for network "${clientNetworkName}"`);
       ws.close();
       return;
     }
@@ -52,9 +55,20 @@ export function handleHandshake(ws, header, payload, types) {
       networkSecretDigrest: digest
     };
 
+    const pm = getPeerManager();
+    // Anti-hijack: refuse to take over a peer id that is already held by a live socket
+    // in the same network. Otherwise a second client could seize another peer's id and
+    // intercept unicast traffic addressed to it. A stale (closing/closed) socket may be
+    // replaced so legitimate reconnects still work.
+    const existingWs = pm.getPeerWs(req.myPeerId, groupKey);
+    if (existingWs && existingWs !== ws && existingWs.readyState === WS_OPEN) {
+      console.error(`Rejecting handshake: peer id ${req.myPeerId} already active in network "${clientNetworkName}"`);
+      ws.close();
+      return;
+    }
+
     ws.groupKey = groupKey;
     ws.peerId = req.myPeerId;
-    const pm = getPeerManager();
     pm.addPeer(req.myPeerId, ws);
     pm.updatePeerInfo(ws.groupKey, req.myPeerId, {
       peerId: req.myPeerId,
