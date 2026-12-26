@@ -1,7 +1,7 @@
 // Cloudflare Worker entry for EasyTier WebSocket relay backed by Durable Object
 // Module syntax is required for Durable Objects.
 import { RelayRoom } from './worker/relay_room';
-import { getLocationHint, hasValidAccessToken, isAuthorizedPath } from './worker/core/config.js';
+import { getAllowedNetworks, getLocationHint, hasValidAccessToken, isAuthorizedPath } from './worker/core/config.js';
 
 export { RelayRoom };
 
@@ -12,6 +12,12 @@ export default {
 
     if (!hasValidAccessToken(env)) {
       return new Response('ACCESS_TOKEN is missing or invalid: set it to 16+ characters of A-Z a-z 0-9 - _', { status: 503 });
+    }
+
+    try {
+      getAllowedNetworks(env);
+    } catch (e) {
+      return new Response(e.message, { status: 503 });
     }
 
     if (pathname === '/healthz') {

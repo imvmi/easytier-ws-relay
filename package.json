@@ -10,7 +10,8 @@
     "verify": "wrangler deploy --dry-run",
     "deploy": "wrangler deploy",
     "deploy:prod": "wrangler deploy --config wrangler.production.toml",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "network-digest": "node scripts/network-digest.mjs",
+    "test": "node --test"
   },
   "keywords": [],
   "author": "",

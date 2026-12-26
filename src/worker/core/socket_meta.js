@@ -1,0 +1,23 @@
+// Per-socket state that must survive Durable Object hibernation lives in the socket attachment.
+export function saveSocketMeta(ws) {
+  ws.metaSavedAt = Date.now();
+  ws.serializeAttachment?.({
+    peerId: ws.peerId,
+    groupKey: ws.groupKey,
+    domainName: ws.domainName,
+    serverSessionId: ws.serverSessionId,
+    connectedAt: ws.connectedAt,
+    lastSeen: ws.lastSeen,
+    pingedAt: ws.pingedAt,
+    weAreInitiator: ws.weAreInitiator,
+  });
+}
+
+// Unregister a socket and clear its identity, so neither a late close event nor a restore after
+// hibernation can bring the peer back. Returns true if the socket held a registered peer.
+export function releaseSocket(pm, ws) {
+  const removed = pm.removePeer(ws);
+  ws.peerId = null;
+  saveSocketMeta(ws);
+  return removed;
+}
