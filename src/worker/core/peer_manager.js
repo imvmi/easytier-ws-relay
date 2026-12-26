@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP } from './constants.js';
+import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
 
@@ -49,27 +49,21 @@ function makeInstId() {
   };
 }
 
-function makeStubPeerInfo(peerId, networkLength) {
-  return {
-    peerId,
-    version: 1,
-    lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
-    instId: makeInstId(),
-    cost: 1,
-    hostname: "",
-    easytierVersion: "cf-ws-relay",
-    featureFlag: { isPublicServer: false, avoidRelayData: false, kcpInput: false, noRelayKcp: false },
-    networkLength: Number(networkLength || 24),
-    peerRouteId: randomU64String(),
-    groups: [],
-    udpStunInfo: 0,
-  };
-}
+// Conn versions must keep growing across hibernation, or clients ignore updates as outdated.
+const nextVersion = (current) => Math.max((current || 0) + 1, Math.floor(Date.now() / 1000));
 
+// One instance per room. It holds sockets, which a Durable Object must not share with another
+// one (nor with its own previous incarnation), so this must never become a module-level global.
 export class PeerManager {
-  constructor() {
+  // store: optional { put(groupKey, peerId, info, source), delete(groupKey, peerId) }
+  constructor(store = null) {
+    this.store = store;
+    this.networkDigests = new Map(); // network name -> digest of the peers currently in it
+    this.peerCenterByGroup = new Map();
+    this.lastPeerCenterClean = 0;
     this.peersByGroup = new Map(); // groupKey -> Map(peerId -> ws)
     this.peerInfosByGroup = new Map(); // groupKey -> Map(peerId -> peerInfo)
+    this.infoSources = new Map(); // groupKey -> Map(peerId -> { reporters, updatedAt }), for reported routes
     this.routeSessions = new Map(); // groupKey -> peerId -> session state
     this.peerConnVersions = new Map(); // groupKey -> peerId -> version
     this.types = null;
@@ -95,7 +89,7 @@ export class PeerManager {
       peerId: MY_PEER_ID,
       instId: makeInstId(),
       cost: 1,
-      version: 1,
+      version: nextVersion(0),
       featureFlag: {
         isPublicServer: true,
         avoidRelayData: this.pureP2PMode,
@@ -145,8 +139,7 @@ export class PeerManager {
 
   bumpPeerConnVersion(groupKey, peerId) {
     const m = this._getPeerConnVersionMap(groupKey, true);
-    const current = m.get(peerId) || 0;
-    const next = current + 1;
+    const next = nextVersion(m.get(peerId));
     m.set(peerId, next);
     return next;
   }
@@ -281,6 +274,7 @@ export class PeerManager {
     const peers = this._getPeersMap(groupKey, true);
     const isNewPeer = !peers.has(peerId);
     peers.set(peerId, ws);
+    this.infoSources.get(groupKey)?.delete(peerId);
     if (isNewPeer) {
       this.bumpAllPeerConnVersions(groupKey);
     }
@@ -291,10 +285,11 @@ export class PeerManager {
     const groupKey = ws && ws.groupKey ? String(ws.groupKey) : '';
     if (!peerId) return false;
     const peers = this._getPeersMap(groupKey, false);
-    const wasPresent = peers && peers.has(peerId);
-    if (peers) peers.delete(peerId);
-    const infos = this._getPeerInfosMap(groupKey, false);
-    if (infos) infos.delete(peerId);
+    // A replaced socket closes after its successor registered under the same id: leave that alone.
+    if (!peers || peers.get(peerId) !== ws) return false;
+    peers.delete(peerId);
+    this._deleteInfo(groupKey, peerId);
+    this._removeReporter(groupKey, peerId);
     const sessions = this.routeSessions.get(groupKey);
     if (sessions) {
       sessions.delete(peerId);
@@ -303,12 +298,16 @@ export class PeerManager {
     const connVers = this._getPeerConnVersionMap(groupKey, false);
     if (connVers) connVers.delete(peerId);
 
-    if (wasPresent && peers && peers.size > 0) {
+    if (peers.size > 0) {
       this.bumpAllPeerConnVersions(groupKey);
     }
 
-    if (peers && peers.size === 0) {
+    if (peers.size === 0) {
+      for (const pid of [...(this._getPeerInfosMap(groupKey, false)?.keys() || [])]) this._deleteInfo(groupKey, pid);
+      this.networkDigests.delete(ws.domainName);
+      this.peerCenterByGroup.delete(groupKey);
       this.peersByGroup.delete(groupKey);
+      this.infoSources.delete(groupKey);
       this.peerInfosByGroup.delete(groupKey);
       this.peerConnVersions.delete(groupKey);
     }
@@ -330,7 +329,63 @@ export class PeerManager {
     return peers ? Array.from(peers.entries()) : [];
   }
 
-  updatePeerInfo(groupKey, peerId, info) {
+  _deleteInfo(groupKey, peerId) {
+    const deleted = !!this._getPeerInfosMap(groupKey, false)?.delete(peerId);
+    if (deleted) this.store?.delete(groupKey, peerId);
+    return deleted;
+  }
+
+  // Re-register a socket after hibernation. The network's digest is part of its group key.
+  restorePeer(ws) {
+    this.networkDigests.set(ws.domainName, ws.groupKey.slice(ws.domainName.length + 1));
+    this.addPeer(ws.peerId, ws);
+  }
+
+  // Put back a stored info. Returns false if nobody who is still connected vouches for it.
+  restoreInfo(groupKey, peerId, info, source) {
+    const reporters = (source?.reporters || []).filter((pid) => this.getPeerWs(pid, groupKey));
+    if (!this.getPeerWs(peerId, groupKey)) {
+      if (reporters.length === 0) return false;
+      if (!this.infoSources.has(groupKey)) this.infoSources.set(groupKey, new Map());
+      this.infoSources.get(groupKey).set(peerId, { reporters: new Set(reporters), updatedAt: source.updatedAt });
+    }
+    this._getPeerInfosMap(groupKey, true).set(peerId, info);
+    return true;
+  }
+
+  _deleteReportedInfo(groupKey, peerId) {
+    this.infoSources.get(groupKey)?.delete(peerId);
+    if (this.getPeerWs(peerId, groupKey)) return false;
+    this._getPeerConnVersionMap(groupKey, false)?.delete(peerId);
+    return this._deleteInfo(groupKey, peerId);
+  }
+
+  // Drop routes that only the departed peer vouched for.
+  _removeReporter(groupKey, reporterId) {
+    const sources = this.infoSources.get(groupKey);
+    if (!sources) return;
+    sources.delete(reporterId);
+    for (const [pid, source] of sources) {
+      if (source.reporters.delete(reporterId) && source.reporters.size === 0) {
+        this._deleteReportedInfo(groupKey, pid);
+      }
+    }
+  }
+
+  // Returns true if any route expired, in which case the group needs a route update.
+  expireReportedInfos(groupKey, now = Date.now()) {
+    let changed = false;
+    for (const [pid, source] of this.infoSources.get(groupKey) || []) {
+      if (now - source.updatedAt > ROUTE_INFO_TTL_MS) {
+        changed = this._deleteReportedInfo(groupKey, pid) || changed;
+      }
+    }
+    if (changed) this.bumpAllPeerConnVersions(groupKey);
+    return changed;
+  }
+
+  // reporterId: the peer that sent this info. Omit it for infos the server creates itself.
+  updatePeerInfo(groupKey, peerId, info, reporterId = peerId) {
     const infos = this._getPeerInfosMap(groupKey, true);
     const isNew = !infos.has(peerId);
     // Cap the route table per network: a client can otherwise inject an unbounded number
@@ -340,6 +395,16 @@ export class PeerManager {
       return;
     }
     infos.set(peerId, info);
+    if (reporterId !== peerId) {
+      const k = String(groupKey || '');
+      if (!this.infoSources.has(k)) this.infoSources.set(k, new Map());
+      const sources = this.infoSources.get(k);
+      const source = sources.get(peerId) || { reporters: new Set(), updatedAt: 0 };
+      source.reporters.add(reporterId);
+      source.updatedAt = Date.now();
+      sources.set(peerId, source);
+    }
+    this.store?.put(groupKey, peerId, info, this.infoSources.get(String(groupKey || ''))?.get(peerId));
     if (isNew) {
       this.bumpAllPeerConnVersions(groupKey);
     }
@@ -423,17 +488,15 @@ export class PeerManager {
     if (relevantPeers.length > MAX_PEERS_PER_GROUP + 1) {
       relevantPeers = relevantPeers.slice(0, MAX_PEERS_PER_GROUP + 1);
     }
-    const defaultNetLen = myInfo.networkLength || 24;
 
     const peerInfosItems = [];
     for (const pid of relevantPeers) {
-      let info = (pid === MY_PEER_ID)
+      const info = (pid === MY_PEER_ID)
         ? myInfo
         : (this._getPeerInfosMap(groupKey, false)?.get(pid));
-      if (!info) {
-        info = makeStubPeerInfo(pid, defaultNetLen);
-        this._getPeerInfosMap(groupKey, true).set(pid, info);
-      }
+      // Not announced yet. Sending a placeholder would make the peer itself believe that we already
+      // have its info, and it would never send the real one.
+      if (!info) continue;
       const version = info && info.version ? info.version : 1;
       const prev = forceFullLocal ? 0 : (session.peerInfoVerMap.get(pid) || 0);
       if (forceFullLocal || version > prev) {
@@ -557,12 +620,4 @@ export class PeerManager {
       // ignore
     }
   }
-}
-
-let peerManagerInstance = null;
-export function getPeerManager() {
-  if (!peerManagerInstance) {
-    peerManagerInstance = new PeerManager();
-  }
-  return peerManagerInstance;
 }

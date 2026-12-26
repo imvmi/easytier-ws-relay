@@ -1,14 +1,15 @@
 import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS } from './constants.js';
 import { createHeader } from './packet.js';
-import { getPeerManager } from './peer_manager.js';
 import { wrapPacket, randomU64String } from './crypto.js';
+import { isNetworkAllowed, getAllowedNetworks } from './config.js';
+import { releaseSocket, saveSocketMeta } from './socket_meta.js';
 
 const WS_OPEN = (typeof WebSocket !== 'undefined' && WebSocket.OPEN) ? WebSocket.OPEN : 1;
 
-// Record the first registered digest per network name; later mismatched digest will be rejected
-const networkDigestRegistry = new Map();
+// Network names end up in map keys and storage keys.
+const MAX_NETWORK_NAME_BYTES = 128;
 
-export function handleHandshake(ws, header, payload, types) {
+export function handleHandshake(ws, header, payload, types, pm) {
   try {
     const req = types.HandshakeRequest.decode(payload);
 
@@ -26,21 +27,36 @@ export function handleHandshake(ws, header, payload, types) {
       return;
     }
 
+    // One identity per connection; switching would leave the first one registered for good.
+    if (ws.peerId) {
+      console.error(`Rejecting repeated handshake from ${ws.peerId}`);
+      ws.close();
+      return;
+    }
+
     const clientNetworkName = req.networkName || '';
+    if (Buffer.byteLength(clientNetworkName) > MAX_NETWORK_NAME_BYTES) {
+      console.error(`Rejecting handshake from ${req.myPeerId}: network name too long`);
+      ws.close();
+      return;
+    }
     const clientDigest = req.networkSecretDigrest ? Buffer.from(req.networkSecretDigrest) : Buffer.alloc(0);
     const digestHex = clientDigest.toString('hex');
-    const existingDigest = networkDigestRegistry.get(clientNetworkName);
+    if (!isNetworkAllowed(process.env, clientNetworkName, clientDigest)) {
+      console.error(`Rejecting handshake from ${req.myPeerId}: network not in NETWORK_SECRETS or wrong secret`);
+      ws.close();
+      return;
+    }
+    // With NETWORK_SECRETS the digest is already proven; first-come registration is only the fallback.
+    const verified = getAllowedNetworks(process.env) !== null;
+    const existingDigest = verified ? digestHex : pm.networkDigests.get(clientNetworkName);
     if (existingDigest && existingDigest !== digestHex) {
       // Never log the digests themselves: they are the network's shared authenticator.
       console.error(`Rejecting handshake from ${req.myPeerId}: network secret digest mismatch for network "${clientNetworkName}"`);
       ws.close();
       return;
     }
-    if (!existingDigest) {
-      networkDigestRegistry.set(clientNetworkName, digestHex);
-    }
-    const groupDigest = networkDigestRegistry.get(clientNetworkName) || '';
-    const groupKey = `${clientNetworkName}:${groupDigest}`;
+    const groupKey = `${clientNetworkName}:${digestHex}`;
     const serverNetworkName = process.env.EASYTIER_PUBLIC_SERVER_NETWORK_NAME || 'public_server';
     const digest = new Uint8Array(32);
 
@@ -55,7 +71,6 @@ export function handleHandshake(ws, header, payload, types) {
       networkSecretDigrest: digest
     };
 
-    const pm = getPeerManager();
     // Anti-hijack: refuse to take over a peer id that is already held by another peer, so a
     // second client can't seize someone's id and intercept their unicast traffic. But a client
     // that drops without a close handshake leaves a socket that stays "open" on the server for
@@ -73,20 +88,14 @@ export function handleHandshake(ws, header, payload, types) {
         return;
       }
       console.warn(`Replacing stale socket for peer id ${req.myPeerId} in network "${clientNetworkName}" (idle ${idleMs}ms)`);
+      releaseSocket(pm, existingWs);
       try { existingWs.close(1000, 'stale, replaced by reconnect'); } catch (_) { }
-      pm.removePeer(existingWs);
     }
 
+    if (!verified) pm.networkDigests.set(clientNetworkName, digestHex);
     ws.groupKey = groupKey;
     ws.peerId = req.myPeerId;
     pm.addPeer(req.myPeerId, ws);
-    pm.updatePeerInfo(ws.groupKey, req.myPeerId, {
-      peerId: req.myPeerId,
-      version: 1,
-      lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
-      instId: { part1: 0, part2: 0, part3: 0, part4: 0 },
-      networkLength: Number(process.env.EASYTIER_NETWORK_LENGTH || 24),
-    });
     pm.setPublicServerFlag(true);
     ws.crypto = { enabled: false };
 
@@ -99,11 +108,11 @@ export function handleHandshake(ws, header, payload, types) {
     if (ws.weAreInitiator === undefined) {
       ws.weAreInitiator = false;
     }
+    saveSocketMeta(ws);
 
     setTimeout(() => {
       try {
         if (ws.readyState === WS_OPEN) {
-          const pm = getPeerManager();
           pm.pushRouteUpdateTo(req.myPeerId, ws, types, { forceFull: true });
           pm.broadcastRouteUpdate(types, ws.groupKey, req.myPeerId, { forceFull: true });
         }
@@ -123,9 +132,8 @@ export function handlePing(ws, header, payload) {
   ws.send(msg);
 }
 
-export function handleForwarding(sourceWs, header, fullMessage, types) {
+export function handleForwarding(sourceWs, header, fullMessage, types, pm) {
   const targetPeerId = header.toPeerId;
-  const pm = getPeerManager();
   const targetWs = pm.getPeerWs(targetPeerId, sourceWs && sourceWs.groupKey);
 
   if (targetWs && targetWs.readyState === WS_OPEN) {

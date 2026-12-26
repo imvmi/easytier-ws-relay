@@ -68,17 +68,38 @@ npm run deploy
 
 ## 配置变量
 
-除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN` 用 Secret 类型，其余用文本类型。
+除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN` 和 `NETWORK_SECRETS` 用 Secret 类型，其余用文本类型。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
 | `ACCESS_TOKEN` | 无，必填 | 接入密钥 |
+| `NETWORK_SECRETS` | 无 | [允许接入的网络](#限制可接入的网络)，建议设置，使用 Secret 类型 |
 | `WS_PATH` | `ws` | WebSocket 路径，完整路径为 `/<WS_PATH>/<ACCESS_TOKEN>` |
 | `EASYTIER_DISABLE_RELAY` | `0` | 设为 `1` 开启[纯 P2P 模式](#纯-p2p-模式) |
 | `EASYTIER_COMPRESS_RPC` | `1` | 设为 `0` 关闭 RPC 压缩（调试用） |
 | `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
 
 可选变量也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
+
+### 限制可接入的网络
+
+默认情况下，持有 `ACCESS_TOKEN` 的客户端可以使用任意网络名，同名网络以先接入者的密钥为准。设置 `NETWORK_SECRETS` 后，只有列出的网络能接入，并且密钥必须正确。这样即使 `ACCESS_TOKEN` 泄露，外人也无法抢注你的网络名。
+
+值是一个 JSON 对象，键为网络名，值为密钥摘要：
+
+```json
+{"my-network": "digest:<64 位十六进制>"}
+```
+
+摘要用下面的命令生成，按提示输入 `network-secret`：
+
+```bash
+npm run network-digest -- my-network
+```
+
+多个网络写在同一个 JSON 对象里。值也可以直接写 `network-secret` 明文，但这个密钥同时用于端到端加密，建议只保存摘要。摘要本身也能用于接入，同样不要公开。
+
+格式有误时，服务会拒绝所有连接，`/healthz` 会给出提示。更换 `network-secret` 后要同步更新这个变量。
 
 ## 本地开发
 
@@ -87,6 +108,7 @@ npm ci
 cp .dev.vars.example .dev.vars  # 然后填写 ACCESS_TOKEN
 npm run dev    # 监听所有网卡，局域网内的设备可以连接
 npm run start  # 只监听本机
+npm test       # 运行单元测试
 ```
 
 本地开发时，变量写在项目根目录的 `.dev.vars` 文件中（已被 Git 忽略）。
@@ -110,13 +132,18 @@ easytier-ws-relay/
 │   │   │   ├── config.js           # 变量读取与默认值
 │   │   │   ├── constants.js        # 常量定义
 │   │   │   ├── crypto.js           # 加密功能
+│   │   │   ├── info_store.js       # 路由信息持久化（休眠后恢复）
 │   │   │   ├── packet.js           # 数据包处理
 │   │   │   ├── peer_manager.js     # 对等节点管理
 │   │   │   ├── protos.js           # Protobuf 相关功能
 │   │   │   ├── protos_generated.js # Protobuf 生成的代码
-│   │   │   └── rpc_handler.js      # RPC 处理器
+│   │   │   ├── rpc_handler.js      # RPC 处理器
+│   │   │   ├── rpc_merger.js       # RPC 分片重组
+│   │   │   └── socket_meta.js      # 连接元数据（休眠后恢复）
 │   │   └── relay_room.js           # 中继房间实现
 │   └── worker.js                   # Worker 入口文件
+├── scripts/                # 辅助脚本
+├── test/                   # 单元测试
 ├── package.json            # 项目配置
 ├── package-lock.json       # 依赖锁定文件
 ├── wrangler.toml           # Cloudflare Workers 配置

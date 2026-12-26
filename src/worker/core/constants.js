@@ -28,7 +28,18 @@ export const PacketType = {
 
 // How long an existing socket for a peer id may be silent before a reconnecting client is
 // allowed to take that id over. A live peer sends keepalive/traffic well within this window,
-// so it is never displaced; but when a client drops without a close handshake its socket can
+// so it is never displaced (idle official clients were seen silent for up to 11s); but when a
+// client drops without a close handshake its socket can
 // linger "open" on the server for ~50s, and this lets the real peer reconnect after the window
 // instead of being rejected as a hijacker the whole time. Overridable via env.
-export const PEER_TAKEOVER_STALE_MS = Number(process.env.EASYTIER_PEER_TAKEOVER_STALE_MS || 10000);
+export const PEER_TAKEOVER_STALE_MS = Number(process.env.EASYTIER_PEER_TAKEOVER_STALE_MS || 15000);
+
+// Liveness. A client that drops without a close handshake leaves a socket that looks open
+// forever, so the room itself has to notice. Any inbound frame counts as activity.
+export const HANDSHAKE_TIMEOUT_MS = Number(process.env.EASYTIER_HANDSHAKE_TIMEOUT_MS || 15_000); // no handshake -> close
+export const PING_IDLE_MS = Number(process.env.EASYTIER_PING_IDLE_MS || 30_000);                 // silent this long -> server pings
+export const PEER_IDLE_TIMEOUT_MS = Number(process.env.EASYTIER_PEER_IDLE_TIMEOUT_MS || 60_000); // still silent -> drop
+
+// Routes reported on behalf of a peer that is not connected here expire after this long without
+// a refresh. Official clients re-announce at least hourly.
+export const ROUTE_INFO_TTL_MS = 3_660_000;

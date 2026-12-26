@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { generateDigestFromStr } from './crypto.js';
 
 // Defaults live here rather than in wrangler.toml `[vars]`: a variable declared in
 // wrangler.toml overwrites the dashboard value of the same name on every deploy.
@@ -23,6 +24,40 @@ export function isAuthorizedPath(pathname, env) {
   const digest = (s) => crypto.createHash('sha256').update(s).digest();
   const expected = `${getWsPath(env)}/${env.ACCESS_TOKEN}`;
   return crypto.timingSafeEqual(digest(pathname.replace(/\/$/, '')), digest(expected));
+}
+
+// NETWORK_SECRETS is a JSON object of the networks allowed in: name -> network-secret, or
+// name -> "digest:<64 hex>" (npm run network-digest) so the secret itself never leaves the owner.
+// Returns null when unset, and throws when malformed so that callers refuse everyone.
+let networksCache = { raw: undefined, networks: null };
+export function getAllowedNetworks(env) {
+  const raw = (env.NETWORK_SECRETS || '').trim();
+  if (!raw) return null;
+  if (networksCache.raw === raw) return networksCache.networks;
+
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch (_) { /* reported below, without echoing the value */ }
+  const entries = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? Object.entries(parsed) : [];
+  if (entries.length === 0) throw new Error('NETWORK_SECRETS must be a non-empty JSON object');
+  const networks = new Map();
+  for (const [name, value] of entries) {
+    if (!name || typeof value !== 'string' || !value) {
+      throw new Error('NETWORK_SECRETS must map network names to non-empty strings');
+    }
+    const digest = /^digest:([0-9a-f]{64})$/i.exec(value);
+    if (!digest && value.startsWith('digest:')) throw new Error('NETWORK_SECRETS contains a malformed digest');
+    networks.set(name, digest ? Buffer.from(digest[1], 'hex') : generateDigestFromStr(name, value));
+  }
+  networksCache = { raw, networks };
+  return networks;
+}
+
+// True when the network is allowed in with this digest, or when NETWORK_SECRETS is not in use.
+export function isNetworkAllowed(env, name, digest) {
+  const networks = getAllowedNetworks(env);
+  if (!networks) return true;
+  const expected = networks.get(name);
+  return !!expected && digest.length === expected.length && crypto.timingSafeEqual(digest, expected);
 }
 
 // Returns undefined for "auto", which lets Cloudflare place the object near the first request.
