@@ -75,11 +75,12 @@ npm run deploy
 | `ACCESS_TOKEN` | 无，必填 | 接入密钥 |
 | `NETWORK_SECRETS` | 无 | [允许接入的网络](#限制可接入的网络)，建议设置，使用 Secret 类型 |
 | `WS_PATH` | `ws` | WebSocket 路径，完整路径为 `/<WS_PATH>/<ACCESS_TOKEN>` |
-| `EASYTIER_DISABLE_RELAY` | `0` | 设为 `1` 开启[纯 P2P 模式](#纯-p2p-模式) |
-| `EASYTIER_BLOCK_RELAY_DATA` | `0` | 设为 `1` [禁止中继数据](#纯-p2p-模式) |
+| `EASYTIER_DISABLE_RELAY` | `1` | [优先直连](#优先直连)，中继只作兜底。设为 `0` 关闭 |
+| `EASYTIER_BLOCK_RELAY_DATA` | `0` | 设为 `1` [禁止中继数据](#优先直连) |
 | `EASYTIER_MAX_CONNS_PER_IP` | `32` | 每个房间内单个 IP 的连接数上限，超出返回 429。`0` 为不限 |
 | `EASYTIER_MAX_ONLINE_PEERS` | `128` | 每个网络同时在线的节点数上限。`0` 为不限 |
 | `EASYTIER_MAX_CONTROL_MSGS_PER_SEC` | `50` | 单个连接每秒发给服务端的控制消息数，允许 10 秒的突发量，超出则断开。不限制中继数据。`0` 为不限 |
+| `EASYTIER_AUTO_BAN_MINUTES` | `10` | [自动临时拉黑](#自动临时拉黑)的时长（分钟）。`0` 为关闭 |
 | `EASYTIER_DAILY_REQUEST_LIMIT` | `100000` | 每天的请求额度，[用到 90% 时暂停中继数据](#免费额度保护)。`0` 为不限，付费版请设为 `0` |
 | `STATS_TOKEN` | 无 | [状态页和监控接口](#监控)的密钥，不设置则关闭，使用 Secret 类型 |
 | `EASYTIER_DEBUG` | `0` | 设为 `1` 输出每个数据包的日志，只用于排查问题 |
@@ -106,6 +107,12 @@ npm run network-digest -- my-network
 多个网络写在同一个 JSON 对象里。值也可以直接写 `network-secret` 明文，但这个密钥同时用于端到端加密，建议只保存摘要。摘要本身也能用于接入，同样不要公开。
 
 格式有误时，服务会拒绝所有连接，`/healthz` 会给出提示。更换 `network-secret` 后要同步更新这个变量。
+
+### 自动临时拉黑
+
+同一 IP 在 10 分钟内有 5 次因控制消息过快被断开时，服务端会在 10 分钟内拒绝它的新连接，避免它反复重连消耗额度。
+
+已有的连接不受影响，所以同一出口 IP 后的其他设备不会被断开，但在此期间断线的设备要等拉黑结束才能重新接入。名单按房间记录，到期自动解除。
 
 ### 免费额度保护
 
@@ -166,12 +173,14 @@ easytier-ws-relay/
 │   │   │   ├── constants.js        # 常量定义
 │   │   │   ├── crypto.js           # 加密功能
 │   │   │   ├── debug.js            # 调试日志开关
+│   │   │   ├── ip_bans.js          # 自动临时拉黑
 │   │   │   ├── info_store.js       # 路由信息持久化（休眠后恢复）
 │   │   │   ├── packet.js           # 数据包处理
 │   │   │   ├── peer_manager.js     # 对等节点管理
 │   │   │   ├── protos.js           # Protobuf 相关功能
 │   │   │   ├── protos_generated.js # Protobuf 生成的代码
 │   │   │   ├── rate_limit.js       # 控制消息限速
+│   │   │   ├── refusals.js         # 在入口拦截被拉黑的 IP
 │   │   │   ├── route_info.js       # 路由信息编解码（保留未知字段）
 │   │   │   ├── rpc_handler.js      # RPC 处理器
 │   │   │   ├── rpc_merger.js       # RPC 分片重组
@@ -198,9 +207,9 @@ easytier-ws-relay/
 - 客户端状态管理与心跳维持
 - RPC 请求/响应处理机制
 
-## 纯 P2P 模式
+## 优先直连
 
-把[变量](#配置变量) `EASYTIER_DISABLE_RELAY` 设为 `1`，服务端会通知客户端尽量不要经由它中继数据，只用它交换打洞信息。这只是提示，打洞失败时客户端仍可能经由它中继。
+服务端默认会通知客户端尽量不要经由它中继数据，只用它交换打洞信息，以节省额度。这只是提示，打洞失败时客户端仍会经由它中继。不需要时把[变量](#配置变量) `EASYTIER_DISABLE_RELAY` 设为 `0`。
 
 要彻底禁止，把 `EASYTIER_BLOCK_RELAY_DATA` 设为 `1`：服务端会丢弃所有中继数据，只转发节点之间的控制消息。**此时无法直连的节点之间将不能通信。**
 

@@ -53,6 +53,13 @@ export const MAX_CONNS_PER_IP = limit(process.env.EASYTIER_MAX_CONNS_PER_IP, 32)
 export const MAX_ONLINE_PEERS = limit(process.env.EASYTIER_MAX_ONLINE_PEERS, 128); // per network
 export const MAX_CONTROL_MSGS_PER_SEC = limit(process.env.EASYTIER_MAX_CONTROL_MSGS_PER_SEC, 50); // per connection
 
+// How long an address is refused after repeatedly exceeding the control message rate.
+export const AUTO_BAN_MINUTES = limit(process.env.EASYTIER_AUTO_BAN_MINUTES, 10);
+export const BANNED_STATUS = 403; // how the room tells the entry Worker about a ban
+
+// Ask clients to relay through this server only as a last resort. On unless set to 0.
+export const AVOID_RELAY = process.env.EASYTIER_DISABLE_RELAY !== '0';
+
 // Refuse to relay anything but the control messages that peers need to connect directly.
 export const BLOCK_RELAY_DATA = process.env.EASYTIER_BLOCK_RELAY_DATA === '1';
 const RELAYED_CONTROL_TYPES = new Set([PacketType.Ping, PacketType.Pong, PacketType.RpcReq, PacketType.RpcResp]);

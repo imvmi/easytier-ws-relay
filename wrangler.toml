@@ -11,7 +11,7 @@ keep_vars = true
 # 接入密钥 ACCESS_TOKEN 必须以 Secret 设置，不要写在这里。
 # [vars]
 # WS_PATH = "ws"
-# EASYTIER_DISABLE_RELAY = "0"
+# EASYTIER_DISABLE_RELAY = "1"
 # EASYTIER_BLOCK_RELAY_DATA = "0"
 # EASYTIER_DAILY_REQUEST_LIMIT = "100000"
 # LOCATION_HINT = "apac"
