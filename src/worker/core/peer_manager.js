@@ -4,7 +4,10 @@ import { decodeConnBitmap, encodeConnBitmap } from './conn_bitmap.js';
 import { Stats } from './stats.js';
 import { encodeRouteInfo, encodeSyncRequest } from './route_info.js';
 import { wrapPacket } from './packet.js';
+import root from './protos_generated.js';
 import { randomU64String } from './crypto.js';
+
+const { NatType } = root.common;
 
 const WS_OPEN = 1; // WebSocket.OPEN in CF runtime
 
@@ -16,6 +19,8 @@ function makeInstId() {
     part4: Number(BigInt.asUintN(32, BigInt(randomU64String()))),
   };
 }
+
+const formatIpv4 = (addr) => [24, 16, 8, 0].map((shift) => (addr >>> shift) & 255).join('.');
 
 // The server's own versions must keep growing across hibernation, or clients ignore its updates as
 // outdated.
@@ -178,7 +183,8 @@ export class PeerManager {
     return !!this.routeTo(groupKey, peerId);
   }
 
-  // For the owner's device list. Networks are not named, and addresses and ids stay out of it.
+  // For the owner's device list, as the devices announced themselves. ipv4 is the address inside the
+  // network; public addresses, ids and the digest of the network secret stay out of it.
   listDevices() {
     return [...this.peersByGroup.entries()].filter(([, peers]) => peers.size > 0).map(([groupKey, peers]) => {
       const infos = this._getPeerInfosMap(groupKey, false);
@@ -188,8 +194,11 @@ export class PeerManager {
       const neighbors = new Map([...ids].map((pid) => [pid, this._linksOf(groupKey, pid)?.neighbors || new Set()]));
       const devices = [...ids].filter((pid) => this.isReachable(groupKey, pid)).map((pid) => {
         const ws = peers.get(pid);
+        const info = infos?.get(pid);
         const device = {
           name: nameOf(pid),
+          ipv4: info?.ipv4Addr ? formatIpv4(info.ipv4Addr.addr) : '',
+          natType: NatType[info?.udpNatType] || 'Unknown',
           directPeers: [...ids].filter((other) => other !== pid
             && (neighbors.get(pid).has(other) || neighbors.get(other).has(pid))).length,
         };
@@ -198,7 +207,8 @@ export class PeerManager {
         }
         return { ...device, via: nameOf(this.routeTo(groupKey, pid).peerId) };
       });
-      return { devices: devices.sort((a, b) => a.name.localeCompare(b.name)) };
+      const name = groupKey.slice(0, groupKey.lastIndexOf(':')); // without the digest
+      return { name, devices: devices.sort((a, b) => a.name.localeCompare(b.name)) };
     });
   }
 

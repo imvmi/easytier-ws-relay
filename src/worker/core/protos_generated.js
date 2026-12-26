@@ -22,7 +22,9 @@ export const peer_rpc = $root.peer_rpc = (() => {
         RoutePeerInfo.prototype.peerId = 0;
         RoutePeerInfo.prototype.instId = null;
         RoutePeerInfo.prototype.cost = 0;
+        RoutePeerInfo.prototype.ipv4Addr = null;
         RoutePeerInfo.prototype.hostname = null;
+        RoutePeerInfo.prototype.udpNatType = 0;
         RoutePeerInfo.prototype.lastUpdate = null;
         RoutePeerInfo.prototype.version = 0;
         RoutePeerInfo.prototype.easytierVersion = "";
@@ -31,6 +33,12 @@ export const peer_rpc = $root.peer_rpc = (() => {
         RoutePeerInfo.prototype.networkLength = 0;
 
         let $oneOfFields;
+
+        // Virtual OneOf for proto3 optional field
+        $Object.defineProperty(RoutePeerInfo.prototype, "_ipv4Addr", {
+            get: $util.oneOfGetter($oneOfFields = ["ipv4Addr"]),
+            set: $util.oneOfSetter($oneOfFields)
+        });
 
         // Virtual OneOf for proto3 optional field
         $Object.defineProperty(RoutePeerInfo.prototype, "_hostname", {
@@ -51,8 +59,12 @@ export const peer_rpc = $root.peer_rpc = (() => {
                 $root.common.UUID.encode(message.instId, writer.uint32(18).fork(), _depth + 1).ldelim();
             if (message.cost != null && $Object.hasOwnProperty.call(message, "cost") && message.cost !== 0)
                 writer.uint32(24).uint32(message.cost);
+            if (message.ipv4Addr != null && $Object.hasOwnProperty.call(message, "ipv4Addr"))
+                $root.common.Ipv4Addr.encode(message.ipv4Addr, writer.uint32(34).fork(), _depth + 1).ldelim();
             if (message.hostname != null && $Object.hasOwnProperty.call(message, "hostname"))
                 writer.uint32(50).string(message.hostname);
+            if (message.udpNatType != null && $Object.hasOwnProperty.call(message, "udpNatType") && message.udpNatType !== 0)
+                writer.uint32(56).int32(message.udpNatType);
             if (message.lastUpdate != null && $Object.hasOwnProperty.call(message, "lastUpdate"))
                 $root.common.Timestamp.encode(message.lastUpdate, writer.uint32(66).fork(), _depth + 1).ldelim();
             if (message.version != null && $Object.hasOwnProperty.call(message, "version") && message.version !== 0)
@@ -122,11 +134,27 @@ export const peer_rpc = $root.peer_rpc = (() => {
                             delete message.cost;
                         continue;
                     }
+                case 4: {
+                        if (wireType !== 2)
+                            break;
+                        message.ipv4Addr = $root.common.Ipv4Addr.decode(reader, reader.size(), $undefined, _depth + 1, message.ipv4Addr);
+                        message._ipv4Addr = "ipv4Addr";
+                        continue;
+                    }
                 case 6: {
                         if (wireType !== 2)
                             break;
                         message.hostname = reader.stringVerify();
                         message._hostname = "hostname";
+                        continue;
+                    }
+                case 7: {
+                        if (wireType !== 0)
+                            break;
+                        if (value = reader.int32())
+                            message.udpNatType = value;
+                        else
+                            delete message.udpNatType;
                         continue;
                     }
                 case 8: {
@@ -2118,6 +2146,103 @@ export const common = $root.common = (() => {
         };
 
         return UUID;
+    })();
+
+    common.NatType = (function() {
+        const valuesById = $Object.create(null), values = $Object.create(valuesById);
+        values[valuesById[0] = "Unknown"] = 0;
+        values[valuesById[1] = "OpenInternet"] = 1;
+        values[valuesById[2] = "NoPAT"] = 2;
+        values[valuesById[3] = "FullCone"] = 3;
+        values[valuesById[4] = "Restricted"] = 4;
+        values[valuesById[5] = "PortRestricted"] = 5;
+        values[valuesById[6] = "Symmetric"] = 6;
+        values[valuesById[7] = "SymUdpFirewall"] = 7;
+        values[valuesById[8] = "SymmetricEasyInc"] = 8;
+        values[valuesById[9] = "SymmetricEasyDec"] = 9;
+        return values;
+    })();
+
+    common.Ipv4Addr = (function() {
+
+        const Ipv4Addr = function (properties) {
+            if (properties)
+                for (let keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
+                    if (properties[keys[i]] != null && keys[i] !== "__proto__")
+                        this[keys[i]] = properties[keys[i]];
+        };
+
+        Ipv4Addr.prototype.addr = 0;
+
+        Ipv4Addr.encode = function (message, writer, _depth) {
+            if (!writer)
+                writer = $Writer.create();
+            if (_depth === $undefined)
+                _depth = 0;
+            if (_depth > $util.recursionLimit)
+                throw $Error("max depth exceeded");
+            if (message.addr != null && $Object.hasOwnProperty.call(message, "addr") && message.addr !== 0)
+                writer.uint32(8).uint32(message.addr);
+            if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
+                for (let i = 0; i < message.$unknowns.length; ++i)
+                    writer.raw(message.$unknowns[i]);
+            return writer;
+        };
+
+        Ipv4Addr.decode = function (reader, length, _end, _depth, _target) {
+            if (!(reader instanceof $Reader))
+                reader = $Reader.create(reader);
+            if (_depth === $undefined)
+                _depth = 0;
+            if (_depth > $Reader.recursionLimit)
+                throw $Error("max depth exceeded");
+            let end, message, value;
+            if (length === $undefined)
+                end = reader.len;
+            else {
+                end = reader.pos + length;
+                if (end > reader.len)
+                    throw $RangeError("index out of range");
+                length = reader.len;
+                reader.len = end;
+            }
+            message = _target || new $root.common.Ipv4Addr();
+            while (reader.pos < end) {
+                let start = reader.pos;
+                let tag = reader.tag();
+                if (tag === _end) {
+                    _end = $undefined;
+                    break;
+                }
+                let wireType = tag & 7;
+                switch (tag >>>= 3) {
+                case 1: {
+                        if (wireType !== 0)
+                            break;
+                        if (value = reader.uint32())
+                            message.addr = value;
+                        else
+                            delete message.addr;
+                        continue;
+                    }
+                }
+                reader.skipType(wireType, _depth, tag);
+                if (!reader.discardUnknown) {
+                    $util.makeProp(message, "$unknowns", false);
+                    (message.$unknowns || (message.$unknowns = [])).push(reader.raw(start, reader.pos));
+                }
+            }
+            if (length !== $undefined) {
+                if (reader.pos !== end)
+                    throw $RangeError("index out of range");
+                reader.len = length;
+            }
+            if (_end !== $undefined)
+                throw $Error("missing end group");
+            return message;
+        };
+
+        return Ipv4Addr;
     })();
 
     common.Timestamp = (function() {
