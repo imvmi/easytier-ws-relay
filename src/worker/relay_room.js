@@ -3,15 +3,17 @@ import { createHeader, parseHeader } from './core/packet.js';
 import {
   PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES,
   HANDSHAKE_TIMEOUT_MS, PING_IDLE_MS, PEER_IDLE_TIMEOUT_MS,
-  MAX_CONNS_PER_IP, mayRelay,
+  MAX_CONNS_PER_IP, BLOCK_RELAY_DATA, DAILY_REQUEST_LIMIT, mayRelay,
 } from './core/constants.js';
 import { loadProtos } from './core/protos.js';
 import { handleHandshake, handlePing, handleForwarding } from './core/basic_handlers.js';
 import { handleRpcReq, handleRpcResp } from './core/rpc_handler.js';
 import { PeerManager } from './core/peer_manager.js';
 import { randomU64String } from './core/crypto.js';
-import { isAuthorizedPath } from './core/config.js';
+import { isAuthorizedPath, isAuthorizedStatsRequest } from './core/config.js';
 import { releaseSocket, saveSocketMeta } from './core/socket_meta.js';
+import { debug } from './core/debug.js';
+import { Stats, toPrometheus } from './core/stats.js';
 import { InfoStore } from './core/info_store.js';
 import { allowControlMessage } from './core/rate_limit.js';
 import { purgeStalePieces } from './core/rpc_merger.js';
@@ -23,16 +25,24 @@ export class RelayRoom {
     this.state = state;
     this.env = env;
     this.types = loadProtos();
+    this.stats = new Stats(state.storage);
+    this.relayBlocked = BLOCK_RELAY_DATA;
     this.infoStore = new InfoStore(state.storage, this.types);
-    this.peerManager = new PeerManager(this.infoStore);
+    this.peerManager = new PeerManager(this.infoStore, this.stats);
     this.peerManager.setTypes(this.types);
 
     // Restore sockets after hibernation to keep metadata
     this._openSockets().forEach((ws) => this._restoreSocket(ws));
-    this.state.blockConcurrencyWhile(() => this.infoStore.restoreInto(this.peerManager));
+    this.state.blockConcurrencyWhile(async () => {
+      await this.stats.load();
+      this._updateRelayBlock();
+      await this.infoStore.restoreInto(this.peerManager);
+    });
   }
 
   async fetch(request) {
+    this.stats.add('requests');
+    if (isAuthorizedStatsRequest(request, this.env)) return this._statsResponse(request);
     const url = new URL(request.url);
     if (!isAuthorizedPath(url.pathname, this.env)) {
       return new Response('Not found', { status: 404 });
@@ -46,6 +56,7 @@ export class RelayRoom {
     if (MAX_CONNS_PER_IP > 0 && clientIp
       && this._openSockets().filter((ws) => ws.clientIp === clientIp).length >= MAX_CONNS_PER_IP) {
       console.warn(`refusing connection: ${MAX_CONNS_PER_IP} already open from the same address`);
+      this.stats.add('rejectedIpLimit');
       return new Response('Too many connections', { status: 429, headers: { 'Retry-After': '60' } });
     }
 
@@ -62,6 +73,38 @@ export class RelayRoom {
     this._initSocket(webSocket, { clientIp });
     saveSocketMeta(webSocket);
     await this._scheduleSweep();
+  }
+
+  _statsResponse(request) {
+    const sockets = this._openSockets();
+    const peers = sockets.filter((ws) => ws.peerId);
+    const snapshot = {
+      now: {
+        connections: sockets.length,
+        onlinePeers: peers.length,
+        networks: new Set(peers.map((ws) => ws.groupKey)).size,
+        relayBlocked: this.relayBlocked,
+        estimatedRequestsToday: this.stats.estimatedRequests(),
+        dailyRequestLimit: DAILY_REQUEST_LIMIT,
+      },
+      today: this.stats.today,
+    };
+    const headers = { 'Cache-Control': 'no-store' };
+    if (new URL(request.url).searchParams.get('format') === 'prometheus') {
+      return new Response(toPrometheus(snapshot), { headers: { ...headers, 'Content-Type': 'text/plain; version=0.0.4' } });
+    }
+    return Response.json(snapshot, { headers });
+  }
+
+  // Relaying data is what uses up the daily quota. Stop it before the quota is gone, because then
+  // Cloudflare would cut off everything. Returns whether peers need to hear about a change.
+  _updateRelayBlock() {
+    const blocked = BLOCK_RELAY_DATA || this.stats.isRelayQuotaSpent(DAILY_REQUEST_LIMIT);
+    if (blocked === this.relayBlocked) return false;
+    this.relayBlocked = blocked;
+    console.warn(blocked ? 'daily request quota nearly spent: relaying data stops until 00:00 UTC' : 'relaying data resumes');
+    this.peerManager.setPureP2PMode(blocked || process.env.EASYTIER_DISABLE_RELAY === '1');
+    return true;
   }
 
   // When this socket next needs attention: handshake deadline, ping, or idle timeout.
@@ -86,6 +129,8 @@ export class RelayRoom {
 
   async alarm() {
     const now = Date.now();
+    this.stats.add('requests');
+    if (this._updateRelayBlock()) this.peerManager.broadcastRouteUpdate(this.types);
     const groups = new Set();
     for (const ws of this._openSockets()) {
       try {
@@ -126,6 +171,8 @@ export class RelayRoom {
 
   async webSocketMessage(ws, message) {
     try {
+      this.stats.add('messages');
+      if (this._updateRelayBlock()) this.peerManager.broadcastRouteUpdate(this.types);
       let buffer = null;
       if (message instanceof ArrayBuffer) {
         buffer = Buffer.from(message);
@@ -137,7 +184,7 @@ export class RelayRoom {
         console.warn('[ws] unsupported message type', typeof message);
         return;
       }
-      console.log(`[ws] recv len=${buffer.length}`);
+      debug(`[ws] recv len=${buffer.length}`);
       // Bound per-frame memory before any parsing/decompression.
       if (buffer.length > MAX_MESSAGE_BYTES) {
         console.warn(`[ws] drop oversized message len=${buffer.length} max=${MAX_MESSAGE_BYTES}`);
@@ -152,7 +199,7 @@ export class RelayRoom {
         console.error(`[ws] parseHeader failed, len=${buffer.length}`);
         return;
       }
-      console.log(`[ws] header from=${header.fromPeerId} to=${header.toPeerId} type=${header.packetType} len=${header.len}`);
+      debug(`[ws] header from=${header.fromPeerId} to=${header.toPeerId} type=${header.packetType} len=${header.len}`);
       const payload = buffer.subarray(HEADER_SIZE);
 
       const isForServer = header.toPeerId === MY_PEER_ID
@@ -165,6 +212,7 @@ export class RelayRoom {
       // Unlike relaying, these cost the room real work, so they draw on the sender's budget.
       if (!allowControlMessage(ws)) {
         console.warn(`[ws] closing ${ws.peerId || 'unidentified socket'}: too many control messages`);
+        this.stats.add('rateLimited');
         this._drop(ws);
         ws.close(1008, 'rate limited');
         return;
@@ -196,9 +244,15 @@ export class RelayRoom {
     const { fromPeerId, packetType } = header;
     // The source must be the authenticated peer, or a peer without a connection of its own that
     // is reached through this one. That blocks spoofing connected peers and impersonating the server.
-    if (fromPeerId === MY_PEER_ID) return;
-    if (fromPeerId !== ws.peerId && !this.peerManager.isBehind(ws.groupKey, fromPeerId, ws.peerId)) return;
-    if (!mayRelay(packetType)) return;
+    if (fromPeerId === MY_PEER_ID
+      || (fromPeerId !== ws.peerId && !this.peerManager.isBehind(ws.groupKey, fromPeerId, ws.peerId))) {
+      this.stats.add('spoofedPackets');
+      return;
+    }
+    if (!mayRelay(packetType, this.relayBlocked)) {
+      this.stats.add('blockedPackets');
+      return;
+    }
     handleForwarding(ws, header, buffer, this.types, this.peerManager);
   }
 

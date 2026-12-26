@@ -1,9 +1,16 @@
 // Cloudflare Worker entry for EasyTier WebSocket relay backed by Durable Object
 // Module syntax is required for Durable Objects.
 import { RelayRoom } from './worker/relay_room';
-import { getAllowedNetworks, getLocationHint, hasValidAccessToken, isAuthorizedPath } from './worker/core/config.js';
+import { getAllowedNetworks, getLocationHint, hasValidAccessToken, isAuthorizedPath, isAuthorizedStatsRequest } from './worker/core/config.js';
 
 export { RelayRoom };
+
+function getRoom(env, searchParams) {
+  const roomId = searchParams.get('room') || 'default';
+  const locationHint = getLocationHint(env);
+  const options = locationHint ? { locationHint } : {};
+  return env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(roomId), options);
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -29,11 +36,11 @@ export default {
         return new Response('Expected WebSocket upgrade', { status: 400 });
       }
 
-      const roomId = searchParams.get('room') || 'default';
-      const locationHint = getLocationHint(env);
-      const options = locationHint ? { locationHint } : {};
-      const roomStub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(roomId), options);
-      return roomStub.fetch(request);
+      return getRoom(env, searchParams).fetch(request);
+    }
+
+    if (isAuthorizedStatsRequest(request, env)) {
+      return getRoom(env, searchParams).fetch(request);
     }
 
     return new Response('Not found', { status: 404 });

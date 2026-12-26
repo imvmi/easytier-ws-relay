@@ -2,6 +2,7 @@ import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String, sha256 } from './crypto.js';
 import { readRouteInfos } from './route_info.js';
+import { debug } from './debug.js';
 import { mergeRpcPieces } from './rpc_merger.js';
 
 // The only compression the protocol defines is Zstd. We never offer it (acceptedAlgo is None), so
@@ -140,32 +141,7 @@ function sendRpcResponse(ws, toPeerId, reqRpcPacket, types, responseBodyBytes) {
   };
   const rpcResponseBytes = types.RpcResponse.encode(rpcResponsePayload).finish();
 
-  // Detailed transactionId logging to debug int64 encoding issues
   const txId = reqRpcPacket.transactionId;
-  let txIdValue, txIdType;
-  if (txId && typeof txId === 'object' && txId.constructor && txId.constructor.name === 'Long') {
-    // Long object from protobufjs
-    txIdValue = txId.toString();
-    txIdType = 'Long';
-  } else if (typeof txId === 'bigint') {
-    txIdValue = txId.toString();
-    txIdType = 'BigInt';
-  } else if (typeof txId === 'string') {
-    txIdValue = txId;
-    txIdType = 'String';
-  } else if (typeof txId === 'number') {
-    txIdValue = String(txId);
-    txIdType = 'Number';
-  } else if (txId && typeof txId === 'object' && typeof txId.low === 'number' && typeof txId.high === 'number') {
-    // Plain Long-like object
-    const combined = (BigInt(txId.high) << 32n) | BigInt(txId.low >>> 0);
-    txIdValue = combined.toString();
-    txIdType = 'Long-like';
-  } else {
-    txIdValue = String(txId);
-    txIdType = typeof txId;
-  }
-  console.log(`sendRpcResponse: transactionId=${txIdValue} (${txIdType}) raw=${JSON.stringify(txId)}`);
 
   // Convert transactionId to proper Long format for protobuf encoding
   const txIdForEncoding = toLongForProto(txId);
@@ -186,7 +162,7 @@ function sendRpcResponse(ws, toPeerId, reqRpcPacket, types, responseBodyBytes) {
   const buf = wrapPacket(createHeader, MY_PEER_ID, toPeerId, PacketType.RpcResp, rpcPacketBytes, ws);
   try {
     ws.send(buf);
-    console.log(`RpcResp -> to=${toPeerId} txLen=${buf.length} txTransaction=${txIdValue} SUCCESS`);
+    debug(`RpcResp -> to=${toPeerId} txLen=${buf.length} `);
   } catch (e) {
     console.error(`sendRpcResponse to ${toPeerId} failed: ${e.message}`);
     // Re-throw to ensure caller knows the send failed
@@ -199,36 +175,6 @@ export function handleRpcReq(ws, header, payload, types, pm) {
     const rpcPacket = mergeRpcPieces(ws, types.RpcPacket.decode(payload));
     if (!rpcPacket) return;
 
-    // Log transactionId details for debugging int64 issues
-    const txId = rpcPacket.transactionId;
-    let txIdValue, txIdType, txIdDetails;
-    if (txId && typeof txId === 'object' && txId.constructor && txId.constructor.name === 'Long') {
-      txIdValue = txId.toString();
-      txIdType = 'Long';
-      txIdDetails = `low=${txId.low}, high=${txId.high}, unsigned=${txId.unsigned}`;
-    } else if (typeof txId === 'bigint') {
-      txIdValue = txId.toString();
-      txIdType = 'BigInt';
-      txIdDetails = '';
-    } else if (typeof txId === 'string') {
-      txIdValue = txId;
-      txIdType = 'String';
-      txIdDetails = '';
-    } else if (typeof txId === 'number') {
-      txIdValue = String(txId);
-      txIdType = 'Number';
-      txIdDetails = '';
-    } else if (txId && typeof txId === 'object' && typeof txId.low === 'number' && typeof txId.high === 'number') {
-      const combined = (BigInt(txId.high) << 32n) | BigInt(txId.low >>> 0);
-      txIdValue = combined.toString();
-      txIdType = 'Long-like';
-      txIdDetails = `low=${txId.low}, high=${txId.high}`;
-    } else {
-      txIdValue = String(txId);
-      txIdType = typeof txId;
-      txIdDetails = '';
-    }
-    console.log(`handleRpcReq: from=${header.fromPeerId} transactionId=${txIdValue} (${txIdType}) ${txIdDetails} raw=${JSON.stringify(txId)}`);
 
     if (isCompressed(rpcPacket)) {
       console.warn(`drop compressed RPC from ${header.fromPeerId}`);
@@ -243,7 +189,7 @@ export function handleRpcReq(ws, header, payload, types, pm) {
         innerReqBody = rpcReqWrapper.request;
       }
     } catch (e) {
-      console.log("Failed to decode RpcRequest wrapper, assuming raw body:", e.message);
+      debug("Failed to decode RpcRequest wrapper, assuming raw body:", e.message);
     }
 
     if ((descriptor.serviceName === 'peer_rpc.PeerCenterRpc' || descriptor.serviceName === 'PeerCenterRpc')
@@ -291,7 +237,7 @@ export function handleRpcReq(ws, header, payload, types, pm) {
         return;
       }
 
-      console.log(`Unhandled PeerCenterRpc methodIndex=${descriptor.methodIndex}`);
+      debug(`Unhandled PeerCenterRpc methodIndex=${descriptor.methodIndex}`);
       return;
     }
 
@@ -300,21 +246,21 @@ export function handleRpcReq(ws, header, payload, types, pm) {
       const req = types.SyncRouteInfoRequest.decode(innerReqBody);
       const desc = descriptor || {};
       const fromPeerId = header.fromPeerId;
-      console.log(`RPC Request descriptor from ${fromPeerId}: domain=${desc.domainName}, service=${desc.serviceName}, proto=${desc.protoName}, method=${desc.methodIndex}`);
+      debug(`RPC Request descriptor from ${fromPeerId}: domain=${desc.domainName}, service=${desc.serviceName}, proto=${desc.protoName}, method=${desc.methodIndex}`);
       if (req.peerInfos) req.peerInfos.items = readRouteInfos(types, innerReqBody);
       const peerInfosCount = req.peerInfos ? req.peerInfos.items.length : 0;
       const hasConnBitmap = !!req.connBitmap;
       const hasForeignNet = !!req.foreignNetworkInfos;
-      console.log(`SyncRouteInfo details: SessionID=${req.mySessionId}, Initiator=${req.isInitiator}, PeerInfosCount=${peerInfosCount}, HasConnBitmap=${hasConnBitmap}, HasForeignNet=${hasForeignNet}`);
+      debug(`SyncRouteInfo details: SessionID=${req.mySessionId}, Initiator=${req.isInitiator}, PeerInfosCount=${peerInfosCount}, HasConnBitmap=${hasConnBitmap}, HasForeignNet=${hasForeignNet}`);
       if (descriptor.methodIndex === 0 || descriptor.methodIndex === 1) {
         handleSyncRouteInfo(ws, fromPeerId, rpcPacket, req, types, pm);
         return;
       }
-      console.log(`Unhandled OspfRouteRpc methodIndex=${descriptor.methodIndex}`);
+      debug(`Unhandled OspfRouteRpc methodIndex=${descriptor.methodIndex}`);
       return;
     }
 
-    console.log(`Unhandled RPC Service: ${descriptor.serviceName} (proto: ${descriptor.protoName})`);
+    debug(`Unhandled RPC Service: ${descriptor.serviceName} (proto: ${descriptor.protoName})`);
 
   } catch (e) {
     console.error('RPC Decode error:', e);
@@ -323,40 +269,10 @@ export function handleRpcReq(ws, header, payload, types, pm) {
 
 export function handleRpcResp(ws, header, payload, types, pm) {
   try {
-    console.log(`RpcResp <- from=${header.fromPeerId} to=${header.toPeerId} len=${payload.length} packetType=${header.packetType} forwardCounter=${header.forwardCounter}`);
+    debug(`RpcResp <- from=${header.fromPeerId} to=${header.toPeerId} len=${payload.length} packetType=${header.packetType} forwardCounter=${header.forwardCounter}`);
     const rpcPacket = mergeRpcPieces(ws, types.RpcPacket.decode(payload));
     if (!rpcPacket) return;
 
-    // Detailed logging for transactionId debugging
-    const txId = rpcPacket.transactionId;
-    let txIdValue, txIdType, txIdDetails;
-    if (txId && typeof txId === 'object' && txId.constructor && txId.constructor.name === 'Long') {
-      txIdValue = txId.toString();
-      txIdType = 'Long';
-      txIdDetails = `low=${txId.low}, high=${txId.high}, unsigned=${txId.unsigned}`;
-    } else if (typeof txId === 'bigint') {
-      txIdValue = txId.toString();
-      txIdType = 'BigInt';
-      txIdDetails = '';
-    } else if (typeof txId === 'string') {
-      txIdValue = txId;
-      txIdType = 'String';
-      txIdDetails = '';
-    } else if (typeof txId === 'number') {
-      txIdValue = String(txId);
-      txIdType = 'Number';
-      txIdDetails = '';
-    } else if (txId && typeof txId === 'object' && typeof txId.low === 'number' && typeof txId.high === 'number') {
-      const combined = (BigInt(txId.high) << 32n) | BigInt(txId.low >>> 0);
-      txIdValue = combined.toString();
-      txIdType = 'Long-like';
-      txIdDetails = `low=${txId.low}, high=${txId.high}`;
-    } else {
-      txIdValue = String(txId);
-      txIdType = typeof txId;
-      txIdDetails = '';
-    }
-    console.log(`handleRpcResp: transactionId=${txIdValue} (${txIdType}) ${txIdDetails} raw=${JSON.stringify(txId)}`);
     if (isCompressed(rpcPacket)) {
       console.warn(`drop compressed RPC from ${header.fromPeerId}`);
       return;
@@ -381,7 +297,7 @@ export function handleRpcResp(ws, header, payload, types, pm) {
         const sessionId = resp && resp.sessionId ? resp.sessionId : null;
         if (sessionId && ws && ws.groupKey !== undefined) {
           pm.onRouteSessionAck(ws.groupKey, header.fromPeerId, sessionId, ws.weAreInitiator);
-          console.log(`RpcResp SyncRouteInfoResponse from=${header.fromPeerId} sessionId=${sessionId} acked`);
+          debug(`RpcResp SyncRouteInfoResponse from=${header.fromPeerId} sessionId=${sessionId} acked`);
         }
       } catch (e) {
         console.error(`Decode SyncRouteInfoResponse failed from ${header.fromPeerId}: ${e.message}`);
@@ -394,7 +310,7 @@ export function handleRpcResp(ws, header, payload, types, pm) {
       if (rpcResponseDecoded.error) {
         console.warn(`RpcResp error from ${header.fromPeerId}:`, rpcResponseDecoded.error);
       } else {
-        console.log(`RpcResp from=${header.fromPeerId} ok`);
+        debug(`RpcResp from=${header.fromPeerId} ok`);
       }
     }
   } catch (e) {
@@ -445,7 +361,7 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types, pm) {
   // This fixes the "sync_route_info failed timeout" error that prevents DO hibernation
   try {
     sendRpcResponse(ws, fromPeerId, reqRpcPacket, types, respBytes);
-    console.log(`Sent SyncRouteInfoResponse to peer ${fromPeerId}, transactionId=${reqRpcPacket.transactionId}`);
+    debug(`Sent SyncRouteInfoResponse to peer ${fromPeerId}, transactionId=${reqRpcPacket.transactionId}`);
   } catch (e) {
     console.error(`CRITICAL: Failed to send SyncRouteInfoResponse to peer ${fromPeerId}: ${e.message}`);
     // Don't rethrow - we want the RPC to complete even if pushRouteUpdateTo fails
@@ -454,7 +370,7 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types, pm) {
   // After responding, push our current route info back to the requester (mirrors node behavior).
   try {
     pm.pushRouteUpdateTo(fromPeerId, ws, types, { forceFull: true });
-    console.log(`Successfully pushed route update to peer ${fromPeerId}`);
+    debug(`Successfully pushed route update to peer ${fromPeerId}`);
   } catch (e) {
     console.error(`Failed to push route update to peer ${fromPeerId}:`, e);
   }
@@ -462,7 +378,7 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types, pm) {
   if (changed) {
     try {
       pm.broadcastRouteUpdate(types, groupKey, fromPeerId, { forceFull: true });
-      console.log(`Successfully broadcast route update for group ${groupKey}`);
+      debug(`Successfully broadcast route update for group ${groupKey}`);
     } catch (e) {
       console.error(`Failed to broadcast route update for group ${groupKey}:`, e);
     }
