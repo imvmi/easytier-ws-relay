@@ -3,7 +3,7 @@ import { createHeader, parseHeader } from './core/packet.js';
 import {
   PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES,
   HANDSHAKE_TIMEOUT_MS, PING_IDLE_MS, PEER_IDLE_TIMEOUT_MS,
-  MAX_CONNS_PER_IP, MAX_ONLINE_PEERS, MAX_CONTROL_MSGS_PER_SEC, BLOCK_RELAY_DATA, DAILY_REQUEST_LIMIT, mayRelay,
+  MAX_CONNS_PER_IP, AVOID_RELAY, BANNED_STATUS, MAX_ONLINE_PEERS, MAX_CONTROL_MSGS_PER_SEC, BLOCK_RELAY_DATA, DAILY_REQUEST_LIMIT, mayRelay,
 } from './core/constants.js';
 import { loadProtos } from './core/protos.js';
 import { handleHandshake, handlePing, handleForwarding } from './core/basic_handlers.js';
@@ -14,6 +14,7 @@ import { hasValidDevicesToken, isAuthorizedDevicesRequest, isAuthorizedPath, isA
 import { releaseSocket, saveSocketMeta } from './core/socket_meta.js';
 import { debug } from './core/debug.js';
 import { Stats, toPrometheus } from './core/stats.js';
+import { IpBans } from './core/ip_bans.js';
 import { InfoStore } from './core/info_store.js';
 import { allowControlMessage } from './core/rate_limit.js';
 import { purgeStalePieces } from './core/rpc_merger.js';
@@ -30,6 +31,7 @@ export class RelayRoom {
     this.stats.beforeSave = () => this._openSockets()
       .filter((ws) => ws.relayedAt >= ws.metaSavedAt).forEach(saveSocketMeta);
     this.relayBlocked = BLOCK_RELAY_DATA;
+    this.ipBans = new IpBans(state.storage);
     this.infoStore = new InfoStore(state.storage, this.types);
     this.peerManager = new PeerManager(this.infoStore, this.stats);
     this.peerManager.setTypes(this.types);
@@ -38,6 +40,7 @@ export class RelayRoom {
     this._openSockets().forEach((ws) => this._restoreSocket(ws));
     this.state.blockConcurrencyWhile(async () => {
       await this.stats.load();
+      await this.ipBans.load();
       this._updateRelayBlock();
       await this.infoStore.restoreInto(this.peerManager);
     });
@@ -64,6 +67,10 @@ export class RelayRoom {
 
     // Set by Cloudflare and not forgeable by the client; absent in some local setups.
     const clientIp = request.headers.get('CF-Connecting-IP') || '';
+    const bannedMs = this.ipBans.remainingMs(clientIp);
+    if (bannedMs > 0) {
+      return new Response('Refused', { status: BANNED_STATUS, headers: { 'Retry-After': String(Math.ceil(bannedMs / 1000)) } });
+    }
     if (MAX_CONNS_PER_IP > 0 && clientIp
       && this._openSockets().filter((ws) => ws.clientIp === clientIp).length >= MAX_CONNS_PER_IP) {
       console.warn(`refusing connection: ${MAX_CONNS_PER_IP} already open from the same address`);
@@ -103,7 +110,7 @@ export class RelayRoom {
       history: this.stats.history(),
       config: {
         blockRelayData: BLOCK_RELAY_DATA,
-        avoidRelay: process.env.EASYTIER_DISABLE_RELAY === '1',
+        avoidRelay: AVOID_RELAY,
         maxConnsPerIp: MAX_CONNS_PER_IP,
         maxOnlinePeers: MAX_ONLINE_PEERS,
         maxControlMsgsPerSec: MAX_CONTROL_MSGS_PER_SEC,
@@ -124,7 +131,7 @@ export class RelayRoom {
     if (blocked === this.relayBlocked) return false;
     this.relayBlocked = blocked;
     console.warn(blocked ? 'daily request quota nearly spent: relaying data stops until 00:00 UTC' : 'relaying data resumes');
-    this.peerManager.setPureP2PMode(blocked || process.env.EASYTIER_DISABLE_RELAY === '1');
+    this.peerManager.setPureP2PMode(blocked || AVOID_RELAY);
     return true;
   }
 
@@ -235,6 +242,10 @@ export class RelayRoom {
       if (!allowControlMessage(ws)) {
         console.warn(`[ws] closing ${ws.peerId || 'unidentified socket'}: too many control messages`);
         this.stats.add('rateLimited');
+        if (this.ipBans.strike(ws.clientIp)) {
+          console.warn('refusing new connections from an address that keeps flooding');
+          this.stats.add('autoBans');
+        }
         this._drop(ws);
         ws.close(1008, 'rate limited');
         return;

@@ -6,6 +6,7 @@ import {
   isAuthorizedStatsRequest, isRejectedToken, isStatusPageRequest,
 } from './worker/core/config.js';
 import { TokenRejections } from './worker/core/token_rejections.js';
+import { connect } from './worker/core/refusals.js';
 import { statusPageResponse } from './worker/status_page.js';
 
 export { RelayRoom };
@@ -58,7 +59,7 @@ export default {
         return new Response('Expected WebSocket upgrade', { status: 400 });
       }
 
-      return getRoom(env, searchParams).fetch(request);
+      return connect(request, () => getRoom(env, searchParams));
     }
 
     if (isAuthorizedStatsRequest(request, env) || isAuthorizedDevicesRequest(request, env)) {

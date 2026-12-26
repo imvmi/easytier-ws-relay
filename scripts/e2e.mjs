@@ -11,6 +11,8 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { generateDigestFromStr } from '../src/worker/core/crypto.js';
+import { MY_PEER_ID, PacketType } from '../src/worker/core/constants.js';
+import { createHeader } from '../src/worker/core/packet.js';
 
 const CLIENT_SHA256 = {
   '2.7.1': '8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a',
@@ -130,6 +132,17 @@ async function stats(query = '', token = STATS_TOKEN) {
 
 async function devices(token = DEVICES_TOKEN) {
   return fetch(`http://127.0.0.1:${relayPort}/devices`, { headers: { Authorization: `Bearer ${token}` } });
+}
+
+// Sends control messages until the relay hangs up; returns the close code.
+function flood() {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(relayUrl);
+    const ping = createHeader(1, MY_PEER_ID, PacketType.Ping, 0);
+    ws.onopen = () => { for (let i = 0; i < 600; i++) ws.send(ping); };
+    ws.onclose = (e) => resolve(e.code);
+    ws.onerror = () => reject(new Error('connection refused'));
+  });
 }
 
 async function main() {
@@ -253,7 +266,7 @@ async function main() {
   await step('near the daily quota data stops, but peers stay known', async () => {
     stop(relay);
     await sleep(2000);
-    relay = startRelay({ EASYTIER_DAILY_REQUEST_LIMIT: '1' });
+    relay = startRelay({ EASYTIER_DAILY_REQUEST_LIMIT: '1', EASYTIER_AUTO_BAN_MINUTES: '0.5' });
     await until('healthz', 60, healthy);
     await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
     await assert.rejects(fetchThrough(toA)());
@@ -262,6 +275,17 @@ async function main() {
     assert.ok(today.blockedPackets > 0);
     await sleep(15_000);
     assert.deepEqual(peersOf(b), ['node-a', 'node-c']);
+  });
+
+  await step('a flooding address is refused for a while, open connections stay', async () => {
+    for (let i = 0; i < 5; i++) assert.equal(await flood(), 1008);
+    assert.equal((await (await stats()).json()).today.autoBans, 1);
+    // Same address as the flood, like a device behind the same router.
+    const d = await startClient('node-d', '10.144.0.4', relayUrl);
+    await sleep(15_000);
+    assert.deepEqual(peersOf(b), ['node-a', 'node-c']);
+    await until('d gets in once the ban is over', 45, sees(d, 'node-a', 'node-b', 'node-c'));
+    stop(d.child);
   });
 
   await step('a dead client disappears, with those behind it', async () => {

@@ -29,6 +29,7 @@ const emptyDay = (now) => ({
   rejectedPeerId: 0,
   rejectedIpLimit: 0,
   rateLimited: 0,
+  autoBans: 0,
 });
 
 export class Stats {

@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_INFO_UNREACHABLE_MS, BLOCK_RELAY_DATA } from './constants.js';
+import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_INFO_UNREACHABLE_MS, AVOID_RELAY, BLOCK_RELAY_DATA } from './constants.js';
 import { decodeConnBitmap, encodeConnBitmap } from './conn_bitmap.js';
 import { Stats } from './stats.js';
 import { encodeRouteInfo, encodeSyncRequest } from './route_info.js';
@@ -83,7 +83,7 @@ export class PeerManager {
     this.sessionTtlMs = Number(process.env.EASYTIER_SESSION_TTL_MS || 3 * 60 * 1000);
     this.lastSessionCleanup = 0;
 
-    this.pureP2PMode = (process.env.EASYTIER_DISABLE_RELAY === '1') || BLOCK_RELAY_DATA;
+    this.pureP2PMode = AVOID_RELAY || BLOCK_RELAY_DATA;
   }
 
   setTypes(types) {
