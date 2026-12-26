@@ -7,6 +7,9 @@
   "scripts": {
     "dev": "wrangler dev --ip 0.0.0.0",
     "start": "wrangler dev",
+    "verify": "wrangler deploy --dry-run",
+    "deploy": "wrangler deploy",
+    "deploy:prod": "wrangler deploy --config wrangler.production.toml",
     "test": "echo \"Error: no test specified\" && exit 1"
   },
   "keywords": [],
@@ -20,6 +23,14 @@
     "ws": "^8.18.3"
   },
   "devDependencies": {
-    "protobufjs-cli": "^2.0.0"
+    "protobufjs-cli": "^2.0.0",
+    "wrangler": "^4.177.0"
+  },
+  "cloudflare": {
+    "bindings": {
+      "ACCESS_TOKEN": {
+        "description": "接入密钥，客户端地址为 `wss://域名:0/ws/<ACCESS_TOKEN>`。至少 16 位，只能包含字母、数字、`-` 和 `_`，可用 `openssl rand -hex 32` 生成。"
+      }
+    }
   }
 }

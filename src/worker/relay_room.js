@@ -6,6 +6,7 @@ import { handleHandshake, handlePing, handleForwarding } from './core/basic_hand
 import { handleRpcReq, handleRpcResp } from './core/rpc_handler.js';
 import { getPeerManager } from './core/peer_manager.js';
 import { randomU64String } from './core/crypto.js';
+import { isAuthorizedPath } from './core/config.js';
 
 export class RelayRoom {
   constructor(state, env) {
@@ -21,8 +22,7 @@ export class RelayRoom {
 
   async fetch(request) {
     const url = new URL(request.url);
-    const wsPath = '/' + this.env.WS_PATH || '/ws';
-    if (url.pathname !== wsPath) {
+    if (!isAuthorizedPath(url.pathname, this.env)) {
       return new Response('Not found', { status: 404 });
     }
     if (request.headers.get('Upgrade') !== 'websocket') {

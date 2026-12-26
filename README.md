@@ -16,76 +16,80 @@
 - 支持消息加密与完整性保护
 - 模块化设计，便于扩展和维护
 
-## 开发环境搭建
+## 部署到 Cloudflare
 
-### 前置要求
+三种方式任选其一，都需要设置接入密钥 `ACCESS_TOKEN`（Secret）：至少 16 位，只能包含字母、数字、`-` 和 `_`。可以这样生成：
 
-- Node.js (>= 16.0.0)
-- pnpm (推荐) 或 npm
-- Wrangler CLI (Cloudflare Workers 工具链)
-
-### 安装步骤
-
-1. 克隆项目仓库：
 ```bash
-git clone <your-repo-url>
-cd easytier-ws-relay
+openssl rand -hex 32
 ```
 
-2. 安装依赖：
+只有知道密钥的客户端才能接入。未设置或不符合要求时，服务拒绝所有连接。其他可选项见[配置变量](#配置变量)。
+
+### 一键部署
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/imvmi/easytier-ws-relay)
+
+按页面提示登录 Cloudflare 并连接 GitHub，填写 `ACCESS_TOKEN`（Secret）。Cloudflare 会把仓库复制到你的 GitHub 账号，并自动创建 Durable Object、构建和部署。完成后可[绑定自定义域名](#绑定自定义域名)。
+
+### 从 Git 仓库部署
+
+1. Fork 本仓库。
+2. 在 [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 导入 Git 仓库，选中你的 Fork。
+3. 项目名称填 `easytier-ws-relay-worker`（与 `wrangler.toml` 的 `name` 一致），构建命令留空，部署命令填 `npm run deploy`。
+4. 部署完成后，在 Worker 的“设置 → 变量和机密”添加 Secret `ACCESS_TOKEN`。
+5. 可[绑定自定义域名](#绑定自定义域名)。之后向 Fork 推送代码会自动重新部署。
+
+### 命令行部署
+
+需要 Node.js 22.19 或更高版本。
+
 ```bash
-pnpm install
-# 或者使用 npm
-npm install
+npm ci
+npx wrangler login
+npx wrangler secret put ACCESS_TOKEN
+npm run verify
+npm run deploy
 ```
 
-3. 安装 Wrangler CLI：
-```bash
-npm install -g wrangler
-```
+`verify` 只做打包和 Wrangler dry-run，不会部署。
 
-4. 登录 Cloudflare：
-```bash
-wrangler login
-```
+如需使用个人配置（账户 ID、路由、Worker 名称等），把 `wrangler.toml` 复制为 `wrangler.production.toml`（已被 Git 忽略），修改后用 `npm run deploy:prod` 部署。如果改了 Worker 名称，设置密钥时也要带上 `--config wrangler.production.toml`。
+
+### 绑定自定义域名
+
+部署后会得到一个 `*.workers.dev` 地址。该域名在部分网络环境下可能无法访问，建议绑定自己的域名：在 Worker 的“设置 → 域和路由”中添加自定义域。域名需要已托管在同一个 Cloudflare 账号下。
+
+### 检查部署结果
+
+访问 `https://<你的域名>/healthz`，返回 `ok` 即部署成功；提示 `ACCESS_TOKEN is missing or invalid` 则需要先设置接入密钥。然后按[客户端连接说明](#客户端连接说明)配置 EasyTier。
+
+> 带密钥的客户端地址等同于密码，不要公开或提交到仓库。泄露后更换 `ACCESS_TOKEN`，并更新所有客户端。同时请为 EasyTier 网络设置强 `network-secret`，它是进入内部网络的凭据。
+
+## 配置变量
+
+除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN` 用 Secret 类型，其余用文本类型。
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `ACCESS_TOKEN` | 无，必填 | 接入密钥 |
+| `WS_PATH` | `ws` | WebSocket 路径，完整路径为 `/<WS_PATH>/<ACCESS_TOKEN>` |
+| `EASYTIER_DISABLE_RELAY` | `0` | 设为 `1` 开启[纯 P2P 模式](#纯-p2p-模式) |
+| `EASYTIER_COMPRESS_RPC` | `1` | 设为 `0` 关闭 RPC 压缩（调试用） |
+| `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
+
+可选变量也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
 
 ## 本地开发
 
-### 启动开发服务器
-
 ```bash
-# 启动本地开发服务器
-pnpm run dev
-# 或者
-wrangler dev --ip 0.0.0.0
+npm ci
+cp .dev.vars.example .dev.vars  # 然后填写 ACCESS_TOKEN
+npm run dev    # 监听所有网卡，局域网内的设备可以连接
+npm run start  # 只监听本机
 ```
 
-### 直接启动（不监听文件变化）
-
-```bash
-pnpm run start
-# 或者
-wrangler dev
-```
-
-## 部署到 Cloudflare
-
-### 部署命令
-
-```bash
-# 部署到 Cloudflare Workers
-wrangler deploy
-```
-
-### 配置说明
-
-项目使用 [wrangler.toml](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier-ws-relay/wrangler.toml#L0-L0) 文件进行配置，主要配置项包括：
-
-- [name](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier/src/cli/main.rs#L0-L0): Worker 名称
-- [main](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier/src/cli/main.rs#L0-L0): 入口文件路径
-- [compatibility_date](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier/src/cli/main.rs#L0-L0): 兼容性日期
-- Durable Objects 配置
-- 环境变量配置
+本地开发时，变量写在项目根目录的 `.dev.vars` 文件中（已被 Git 忽略）。
 
 ## 项目结构
 
@@ -103,6 +107,7 @@ easytier-ws-relay/
 │   │   ├── core/           # Worker 核心功能
 │   │   │   ├── basic_handlers.js   # 基础处理器
 │   │   │   ├── compress.js         # 压缩功能
+│   │   │   ├── config.js           # 变量读取与默认值
 │   │   │   ├── constants.js        # 常量定义
 │   │   │   ├── crypto.js           # 加密功能
 │   │   │   ├── packet.js           # 数据包处理
@@ -113,6 +118,7 @@ easytier-ws-relay/
 │   │   └── relay_room.js           # 中继房间实现
 │   └── worker.js                   # Worker 入口文件
 ├── package.json            # 项目配置
+├── package-lock.json       # 依赖锁定文件
 ├── wrangler.toml           # Cloudflare Workers 配置
 └── README.md               # 项目说明
 ```
@@ -128,17 +134,11 @@ easytier-ws-relay/
 
 ## 纯 P2P 模式
 
-在 `wrangler.toml` 的 `[vars]` 中配置：
-- `EASYTIER_DISABLE_RELAY`: `"1"` 开启纯 P2P，默认 `"0"`
-- `EASYTIER_COMPRESS_RPC`: `"0"` 关闭 RPC 压缩（调试用），默认 `"1"`
-
-修改完配置后按正常方式运行 `wrangler dev` 或部署即可生效。
+把[变量](#配置变量) `EASYTIER_DISABLE_RELAY` 设为 `1`，服务端会通知客户端尽量不要经由它中继数据，只用它交换打洞信息。
 
 ## Durable Object 地区配置
 
-Durable Object 默认会根据请求来源自动选择最近的地区部署。如需指定地区，可在 `wrangler.toml` 的 `[vars]` 中配置：
-
-- `LOCATION_HINT`: Durable Object 的位置提示，可选值如下：
+[变量](#配置变量) `LOCATION_HINT` 是 Durable Object 的位置提示，只在房间首次创建时生效。可选值如下：
 
 | 参数 | 地区 |
 |------|------|
@@ -151,26 +151,25 @@ Durable Object 默认会根据请求来源自动选择最近的地区部署。�
 | `oc` | 大洋洲 |
 | `afr` | 非洲 |
 | `me` | 中东 |
+| `auto` | 不指定，由 Cloudflare 按首次请求的来源选择 |
 
 > 详细说明请参考 [Cloudflare 官方文档](https://developers.cloudflare.com/durable-objects/reference/data-location/#supported-locations-1)
 
-修改完配置后按正常方式运行 `wrangler dev` 或部署即可生效。
-
 ## 客户端连接说明
 
-部署后，EasyTier 客户端连接地址需要添加路径 `/ws`。
+部署后，EasyTier 客户端连接地址需要添加路径 `/ws/<ACCESS_TOKEN>`。
 
-默认情况下，WebSocket路径为`/ws`，该路径可以在`wrangler.toml`中通过`WS_PATH`变量进行自定义。
+其中 `ws` 可以通过[变量](#配置变量)`WS_PATH`进行自定义。
 
 easytier中端口号使用0为使用协议默认端口，ws对应80，wss对应443。
 
 开发模式:
 ```
-ws://your-network-ip:0/ws
+ws://your-network-ip:8787/ws/<ACCESS_TOKEN>
 ```
 部署后:
 ```
-wss://your-deployment.workers.dev:0/ws
+wss://your-deployment.workers.dev:0/ws/<ACCESS_TOKEN>
 ```
 
 ## 贡献
