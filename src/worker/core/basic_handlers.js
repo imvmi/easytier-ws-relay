@@ -1,6 +1,5 @@
 import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS, MAX_FORWARD_COUNTER, mayRelay } from './constants.js';
-import { createHeader } from './packet.js';
-import { wrapPacket, randomU64String } from './crypto.js';
+import { wrapPacket } from './packet.js';
 import { isNetworkAllowed, getAllowedNetworks } from './config.js';
 import { releaseSocket, saveSocketMeta } from './socket_meta.js';
 
@@ -49,7 +48,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
       ws.close();
       return;
     }
-    const clientDigest = req.networkSecretDigrest ? Buffer.from(req.networkSecretDigrest) : Buffer.alloc(0);
+    const clientDigest = Buffer.from(req.networkSecretDigest);
     const digestHex = clientDigest.toString('hex');
     if (!isNetworkAllowed(process.env, clientNetworkName, clientDigest)) {
       refuse(pm, 'rejectedNetwork', 'network not in NETWORK_SECRETS or wrong secret');
@@ -75,7 +74,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
       version: VERSION,
       features: ["node-server-v1"],
       networkName: serverNetworkName,
-      networkSecretDigrest: digest
+      networkSecretDigest: digest
     };
 
     // Anti-hijack: refuse to take over a peer id that is already held by another peer, so a
@@ -104,24 +103,16 @@ export function handleHandshake(ws, header, payload, types, pm) {
     ws.groupKey = groupKey;
     ws.peerId = req.myPeerId;
     pm.addPeer(req.myPeerId, ws);
-    ws.crypto = { enabled: false };
 
     const respBuffer = types.HandshakeRequest.encode(respPayload).finish();
-    const respHeader = createHeader(MY_PEER_ID, req.myPeerId, PacketType.HandShake, respBuffer.length);
-    ws.send(Buffer.concat([respHeader, Buffer.from(respBuffer)]));
-    if (!ws.serverSessionId) {
-      ws.serverSessionId = randomU64String();
-    }
-    if (ws.weAreInitiator === undefined) {
-      ws.weAreInitiator = false;
-    }
+    ws.send(wrapPacket(MY_PEER_ID, req.myPeerId, PacketType.HandShake, respBuffer));
     saveSocketMeta(ws);
 
     setTimeout(() => {
       try {
         if (ws.readyState === WS_OPEN) {
-          pm.pushRouteUpdateTo(req.myPeerId, ws, types, { forceFull: true });
-          pm.broadcastRouteUpdate(types, ws.groupKey, req.myPeerId, { forceFull: true });
+          pm.pushRouteUpdateTo(req.myPeerId, ws, types);
+          pm.broadcastRouteUpdate(types, ws.groupKey, req.myPeerId);
         }
       } catch (e) {
         console.error(`Failed to push initial route update to ${req.myPeerId}:`, e.message);
@@ -135,7 +126,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
 }
 
 export function handlePing(ws, header, payload) {
-  const msg = wrapPacket(createHeader, MY_PEER_ID, header.fromPeerId, PacketType.Pong, payload, ws);
+  const msg = wrapPacket(MY_PEER_ID, header.fromPeerId, PacketType.Pong, payload);
   ws.send(msg);
 }
 

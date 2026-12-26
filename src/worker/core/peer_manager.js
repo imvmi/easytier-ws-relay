@@ -3,8 +3,8 @@ import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_I
 import { decodeConnBitmap, encodeConnBitmap } from './conn_bitmap.js';
 import { Stats } from './stats.js';
 import { encodeRouteInfo, encodeSyncRequest } from './route_info.js';
-import { createHeader } from './packet.js';
-import { wrapPacket, randomU64String } from './crypto.js';
+import { wrapPacket } from './packet.js';
+import { randomU64String } from './crypto.js';
 
 const WS_OPEN = 1; // WebSocket.OPEN in CF runtime
 
@@ -37,16 +37,8 @@ export class PeerManager {
     // groupKey -> Map(connected peerId -> Map(peerId -> { version, neighbors: Set }))
     this.linksByGroup = new Map();
     this.serverConnVersions = new Map(); // groupKey -> version of the server's own connections
-    this.routeSessions = new Map(); // groupKey -> peerId -> session state
-    this.types = null;
 
     this.myInfo = null; // lazily initialized to avoid random in global scope
-    this.sessionTtlMs = 3 * 60 * 1000;
-    this.lastSessionCleanup = 0;
-  }
-
-  setTypes(types) {
-    this.types = types;
   }
 
   ensureMyInfo() {
@@ -59,16 +51,12 @@ export class PeerManager {
       featureFlag: {
         isPublicServer: true,
         avoidRelayData: true, // clients should relay through this server only as a last resort
-        kcpInput: false,
-        noRelayKcp: false
       },
       networkLength: 24,
       easytierVersion: "cf-ws-relay",
       lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
       hostname: "PublicServer_WorkerRelay",
-      udpStunInfo: 0,
       peerRouteId: randomU64String(),
-      groups: [],
     };
 
     this.myInfo = myInfo;
@@ -95,61 +83,6 @@ export class PeerManager {
     return m;
   }
 
-  _getSession(groupKey, peerId, create = false) {
-    const now = Date.now();
-    if (now - this.lastSessionCleanup > Math.max(30_000, Math.min(this.sessionTtlMs / 2, 120_000))) {
-      this.cleanupSessions(now);
-    }
-    const gk = String(groupKey || '');
-    let g = this.routeSessions.get(gk);
-    if (!g && create) {
-      g = new Map();
-      this.routeSessions.set(gk, g);
-    }
-    if (!g) return null;
-    let s = g.get(peerId);
-    if (!s && create) {
-      s = {
-        mySessionId: null,
-        dstSessionId: null,
-        weAreInitiator: false,
-        peerInfoVerMap: new Map(),
-        foreignNetVer: 0,
-        lastTouch: Date.now(),
-        lastConnBitmapSig: null,
-      };
-      g.set(peerId, s);
-    }
-    if (s) s.lastTouch = Date.now();
-    return s;
-  }
-
-  cleanupSessions(nowTs = Date.now()) {
-    this.lastSessionCleanup = nowTs;
-    const ttl = this.sessionTtlMs;
-    for (const [gk, m] of this.routeSessions.entries()) {
-      for (const [pid, s] of m.entries()) {
-        if (nowTs - (s.lastTouch || 0) > ttl) {
-          m.delete(pid);
-        }
-      }
-      if (m.size === 0) this.routeSessions.delete(gk);
-    }
-  }
-
-  onRouteSessionAck(groupKey, peerId, theirSessionId, weAreInitiator) {
-    const s = this._getSession(groupKey, peerId, true);
-    if (s.dstSessionId !== theirSessionId) {
-      s.peerInfoVerMap.clear();
-      s.foreignNetVer = 0;
-      s.lastConnBitmapSig = null;
-    }
-    s.dstSessionId = theirSessionId;
-    if (typeof weAreInitiator === 'boolean') {
-      s.weAreInitiator = weAreInitiator;
-    }
-  }
-
   _bumpServerConns(groupKey) {
     this.serverConnVersions.set(groupKey, nextVersion(this.serverConnVersions.get(groupKey)));
   }
@@ -171,11 +104,6 @@ export class PeerManager {
     peers.delete(peerId);
     this._deleteInfo(groupKey, peerId);
     if (this.linksByGroup.get(groupKey)?.delete(peerId)) this.store?.deleteLinks(groupKey, peerId);
-    const sessions = this.routeSessions.get(groupKey);
-    if (sessions) {
-      sessions.delete(peerId);
-      if (sessions.size === 0) this.routeSessions.delete(groupKey);
-    }
     this._bumpServerConns(groupKey);
     // Peers behind the one that left are gone with it, unless someone else leads to them.
     this._pruneInfos(groupKey, (pid) => !this.isReachable(groupKey, pid));
@@ -279,11 +207,6 @@ export class PeerManager {
     return peers ? Array.from(peers.keys()) : [];
   }
 
-  listPeersInGroup(groupKey) {
-    const peers = this._getPeersMap(groupKey, false);
-    return peers ? Array.from(peers.entries()) : [];
-  }
-
   _deleteInfo(groupKey, peerId) {
     const deleted = !!this._getPeerInfosMap(groupKey, false)?.delete(peerId);
     if (deleted) this.store?.deleteInfo(groupKey, peerId);
@@ -335,39 +258,15 @@ export class PeerManager {
     this.store?.putInfo(groupKey, peerId, info);
   }
 
-  broadcastRouteUpdate(types, groupKey, excludePeerId, opts = {}) {
-    const forceFull = opts.forceFull !== undefined ? !!opts.forceFull : true;
-    if (groupKey !== undefined) {
-      const peers = this._getPeersMap(groupKey, false);
-      if (!peers) return;
-      for (const [peerId, ws] of peers.entries()) {
-        if (peerId === excludePeerId) continue;
-        if (ws.readyState === WS_OPEN) {
-          this.pushRouteUpdateTo(peerId, ws, types, { forceFull });
-        }
-      }
-      return;
-    }
-    for (const [gk, peers] of this.peersByGroup.entries()) {
-      for (const [peerId, ws] of peers.entries()) {
-        if (peerId === excludePeerId) continue;
-        if (ws.readyState === WS_OPEN) {
-          this.pushRouteUpdateTo(peerId, ws, types, { forceFull });
-        }
-      }
+  broadcastRouteUpdate(types, groupKey, excludePeerId) {
+    for (const [peerId, ws] of this._getPeersMap(groupKey, false) || []) {
+      if (peerId !== excludePeerId && ws.readyState === WS_OPEN) this.pushRouteUpdateTo(peerId, ws, types);
     }
   }
 
-  pushRouteUpdateTo(targetPeerId, ws, types, opts = {}) {
-    const forceFull = !!opts.forceFull;
+  pushRouteUpdateTo(targetPeerId, ws, types) {
     const groupKey = ws && ws.groupKey ? String(ws.groupKey) : '';
-    const session = this._getSession(groupKey, targetPeerId, true);
     const myInfo = this.ensureMyInfo();
-    if (!ws.serverSessionId) {
-      ws.serverSessionId = randomU64String();
-    }
-    session.mySessionId = ws.serverSessionId;
-    const forceFullLocal = forceFull || !session.dstSessionId;
 
     const allPeers = new Set(this.listPeerIdsInGroup(groupKey));
     for (const links of this.linksByGroup.get(groupKey)?.values() || []) {
@@ -387,62 +286,26 @@ export class PeerManager {
         : (this._getPeerInfosMap(groupKey, false)?.get(pid));
       // Not announced yet. Sending a placeholder would make the peer itself believe that we already
       // have its info, and it would never send the real one.
-      if (!info) continue;
-      const version = info && info.version ? info.version : 1;
-      const prev = forceFullLocal ? 0 : (session.peerInfoVerMap.get(pid) || 0);
-      if (forceFullLocal || version > prev) {
-        peerInfosItems.push(info);
-        session.peerInfoVerMap.set(pid, version);
-      }
+      if (info) peerInfosItems.push(info);
     }
 
-    let connBitmap = null;
-    if (relevantPeers.length > 0) {
-      // The server only speaks for itself. Everyone else's connections are passed on as told, with
-      // their own versions, so that clients see direct links between peers. Version 0 = not told yet.
-      const { peerIdVersions, bitmap: bitmapBuf } = encodeConnBitmap(relevantPeers, (pid) => {
-        if (pid !== MY_PEER_ID) return this._linksOf(groupKey, pid) || { version: 0, neighbors: [] };
-        return { version: this.serverConnVersions.get(groupKey) || nextVersion(0), neighbors: this.listPeerIdsInGroup(groupKey) };
-      });
-      const sig = `${peerIdVersions.map(p => `${p.peerId}:${p.version}`).join(',')}|${bitmapBuf.toString('hex')}`;
-      if (sig !== session.lastConnBitmapSig) {
-        session.lastConnBitmapSig = sig;
-        connBitmap = { peerIds: peerIdVersions, bitmap: bitmapBuf };
-      }
-    }
+    // The server only speaks for itself. Everyone else's connections are passed on as told, with
+    // their own versions, so that clients see direct links between peers. Version 0 = not told yet.
+    const { peerIdVersions, bitmap } = encodeConnBitmap(relevantPeers, (pid) => {
+      if (pid !== MY_PEER_ID) return this._linksOf(groupKey, pid) || { version: 0, neighbors: [] };
+      return { version: this.serverConnVersions.get(groupKey) || nextVersion(0), neighbors: this.listPeerIdsInGroup(groupKey) };
+    });
 
-    session.foreignNetVer += 1;
-    const foreignNetworkInfos = {
-      infos: [{
-        key: {
-          peerId: MY_PEER_ID,
-          networkName: 'dev-websocket-relay'
-        },
-        value: {
-          foreignPeerIds: Array.from(allPeers),
-          lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
-          version: session.foreignNetVer,
-          networkSecretDigest: Buffer.alloc(32),
-          myPeerIdForThisNetwork: MY_PEER_ID
-        }
-      }]
-    };
-
-    const t = this.types;
-    if (!t) {
-      throw new Error('PeerManager types not set');
-    }
     const reqPayload = {
       myPeerId: MY_PEER_ID,
       mySessionId: ws.serverSessionId,
       isInitiator: !!ws.weAreInitiator,
-      connBitmap: connBitmap,
-      foreignNetworkInfos: foreignNetworkInfos
+      connBitmap: { peerIds: peerIdVersions, bitmap },
     };
 
-    const reqBytes = encodeSyncRequest(t, reqPayload, peerInfosItems.map((info) => encodeRouteInfo(t, info)));
+    const reqBytes = encodeSyncRequest(types, reqPayload, peerInfosItems.map((info) => encodeRouteInfo(types, info)));
     const rpcRequestPayload = { request: reqBytes, timeoutMs: 5000 };
-    const rpcRequestBytes = t.RpcRequest.encode(rpcRequestPayload).finish();
+    const rpcRequestBytes = types.RpcRequest.encode(rpcRequestPayload).finish();
 
     const rpcReqPacket = {
       fromPeer: MY_PEER_ID,
@@ -462,9 +325,9 @@ export class PeerManager {
       compressionInfo: { algo: 1, acceptedAlgo: 1 }
     };
 
-    const rpcPacketBytes = t.RpcPacket.encode(rpcReqPacket).finish();
+    const rpcPacketBytes = types.RpcPacket.encode(rpcReqPacket).finish();
     try {
-      ws.send(wrapPacket(createHeader, MY_PEER_ID, targetPeerId, PacketType.RpcReq, rpcPacketBytes, ws));
+      ws.send(wrapPacket(MY_PEER_ID, targetPeerId, PacketType.RpcReq, rpcPacketBytes));
     } catch (e) {
       // ignore
     }

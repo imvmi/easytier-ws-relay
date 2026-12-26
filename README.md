@@ -50,7 +50,7 @@ npm run deploy
 
 ## 连接客户端
 
-在 EasyTier 中把节点地址设为：
+需要 EasyTier 2.6.4 或更高版本。在 EasyTier 中把节点地址设为：
 
 ```
 wss://<你的域名>/ws/<ACCESS_TOKEN>

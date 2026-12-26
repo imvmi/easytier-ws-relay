@@ -8,20 +8,14 @@ export const HEADER_SIZE = 16;
 export const MAX_MESSAGE_BYTES = 1024 * 1024; // inbound WS frame cap (1 MiB)
 export const MAX_PEERS_PER_GROUP = 1024; // route-table size cap per network
 
+// Types that the relay itself deals with. Others, such as KCP and QUIC, are passed on like Data.
 export const PacketType = {
-  Invalid: 0,
   Data: 1,
   HandShake: 2,
-  RoutePacket: 3, // deprecated
   Ping: 4,
   Pong: 5,
-  TaRpc: 6, // deprecated
-  Route: 7, // deprecated
   RpcReq: 8,
   RpcResp: 9,
-  ForeignNetworkPacket: 10,
-  KcpSrc: 11,
-  KcpDst: 12,
 };
 
 // How long an existing socket for a peer id may be silent before a reconnecting client is

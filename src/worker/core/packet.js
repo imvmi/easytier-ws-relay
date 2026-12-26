@@ -24,3 +24,8 @@ export function createHeader(fromPeerId, toPeerId, packetType, payloadLen) {
   buffer.writeUInt32LE(payloadLen, 12);
   return buffer;
 }
+
+// Packets of the server itself are not encrypted: it does not know the network secret.
+export function wrapPacket(fromPeerId, toPeerId, packetType, payload) {
+  return Buffer.concat([createHeader(fromPeerId, toPeerId, packetType, payload.length), payload]);
+}
