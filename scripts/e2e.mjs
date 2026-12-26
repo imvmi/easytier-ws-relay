@@ -24,6 +24,7 @@ const NETWORK = 'e2e-net';
 const SECRET = 'e2e-secret';
 const ACCESS_TOKEN = crypto.randomBytes(16).toString('hex');
 const STATS_TOKEN = crypto.randomBytes(16).toString('hex');
+const DEVICES_TOKEN = crypto.randomBytes(16).toString('hex');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'easytier-e2e-'));
 const children = [];
@@ -91,6 +92,7 @@ function startRelay(extraVars = {}) {
   const vars = {
     ACCESS_TOKEN,
     STATS_TOKEN,
+    DEVICES_TOKEN,
     NETWORK_SECRETS: JSON.stringify({ [NETWORK]: `digest:${generateDigestFromStr(NETWORK, SECRET).toString('hex')}` }),
     ...extraVars,
   };
@@ -126,6 +128,10 @@ const sees = (client, ...names) => () => {
 
 async function stats(query = '', token = STATS_TOKEN) {
   return fetch(`http://127.0.0.1:${relayPort}/stats${query}`, { headers: { Authorization: `Bearer ${token}` } });
+}
+
+async function devices(token = DEVICES_TOKEN) {
+  return fetch(`http://127.0.0.1:${relayPort}/devices`, { headers: { Authorization: `Bearer ${token}` } });
 }
 
 // Sends control messages until the relay hangs up; returns the close code.
@@ -204,6 +210,30 @@ async function main() {
     assert.equal((await stats('', 'x')).status, 404);
   });
 
+  await step('the device list shows names behind its own token, and survives hibernation', async () => {
+    assert.equal((await devices(STATS_TOKEN)).status, 404);
+    assert.equal((await devices(ACCESS_TOKEN)).status, 404);
+    await sleep(15_000);
+    const text = await (await devices()).text();
+    assert.doesNotMatch(text, /10\.144|e2e-(net|secret)/);
+    const [{ devices: list }, ...others] = JSON.parse(text).networks;
+    assert.equal(others.length, 0);
+    assert.deepEqual(list.map((d) => [d.name, d.via]), [['node-a', undefined], ['node-b', undefined], ['node-c', 'node-a']]);
+    for (const d of list.slice(0, 2)) {
+      assert.ok(d.relayedBytes > BODY.length && d.relayedAt > d.connectedAt, JSON.stringify(d));
+    }
+  });
+
+  await step('wrong access tokens are counted, in few reports', async () => {
+    const before = (await (await stats()).json()).today;
+    for (let i = 0; i < 100; i += 1) {
+      assert.equal((await fetch(`http://127.0.0.1:${relayPort}/ws/wrong-${i}`)).status, 404);
+    }
+    assert.equal((await fetch(`http://127.0.0.1:${relayPort}/rejected-tokens?count=5`, { method: 'POST' })).status, 404);
+    const counted = async () => (await (await stats()).json()).today.rejectedToken - before.rejectedToken;
+    await until('all are counted', 20, async () => (await counted()) === 100 || counted());
+  });
+
   await step('the status page holds no data and only runs its own script', async () => {
     const res = await fetch(`http://127.0.0.1:${relayPort}/status`);
     const html = await res.text();
@@ -211,7 +241,7 @@ async function main() {
     const [, nonce] = /script-src 'nonce-([^']+)'/.exec(res.headers.get('Content-Security-Policy'));
     assert.ok(html.includes(`<script nonce="${nonce}">`));
     assert.doesNotMatch(html, /__NONCE__|node-[abc]|10\.144|e2e-(net|secret)/);
-    assert.ok(!html.includes(STATS_TOKEN) && !html.includes(ACCESS_TOKEN));
+    assert.ok(!html.includes(STATS_TOKEN) && !html.includes(ACCESS_TOKEN) && !html.includes(DEVICES_TOKEN));
   });
 
   await step('still works after idling past hibernation', async () => {

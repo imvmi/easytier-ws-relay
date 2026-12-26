@@ -68,7 +68,7 @@ npm run deploy
 
 ## 配置变量
 
-除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN`、`NETWORK_SECRETS` 和 `STATS_TOKEN` 用 Secret 类型，其余用文本类型。
+除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN`、`NETWORK_SECRETS`、`STATS_TOKEN` 和 `DEVICES_TOKEN` 用 Secret 类型，其余用文本类型。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -83,6 +83,7 @@ npm run deploy
 | `EASYTIER_AUTO_BAN_MINUTES` | `10` | [自动临时拉黑](#自动临时拉黑)的时长（分钟）。`0` 为关闭 |
 | `EASYTIER_DAILY_REQUEST_LIMIT` | `100000` | 每天的请求额度，[用到 90% 时暂停中继数据](#免费额度保护)。`0` 为不限，付费版请设为 `0` |
 | `STATS_TOKEN` | 无 | [状态页和监控接口](#监控)的密钥，不设置则关闭，使用 Secret 类型 |
+| `DEVICES_TOKEN` | 无 | [设备列表](#监控)的密钥，不设置则关闭，使用 Secret 类型 |
 | `EASYTIER_DEBUG` | `0` | 设为 `1` 输出每个数据包的日志，只用于排查问题 |
 | `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
 
@@ -128,6 +129,17 @@ Cloudflare 免费版每天有 100,000 次 Durable Object 请求（每收到 20 �
 
 **状态页：** 用浏览器打开 `https://<你的域名>/status`，输入 `STATS_TOKEN`。页面显示在线节点数、近 24 小时趋势、额度用量、中继流量和拦截次数，每分钟刷新一次，切到后台时暂停。密钥只保存在当前标签页。加 `?room=<房间名>` 查看其他房间。
 
+**接入密钥错误：** “今日拦截”里的这一项不为 0，说明有客户端填错了 `ACCESS_TOKEN`，或者有人在猜。为了不让外人借此消耗额度，错误次数合并上报，持续出现时最多延迟约 10 分钟，数字是近似值。所有房间的错误都计入默认房间。
+
+**设备列表：** 默认关闭。它会显示设备名，因此使用单独的 Secret `DEVICES_TOKEN`，格式要求相同，且不能与 `ACCESS_TOKEN` 或 `STATS_TOKEN` 一样。设置后在状态页输入即可查看：
+
+- **在线时长**从本次连接算起，重连后重新计算。
+- **直连设备**是与它直接相连的设备数和同网络其他设备总数，由客户端上报。
+- **近 5 分钟、中继流量**表示它是否有数据经过服务端，以及本次连接的累计量（收发合计）。
+- 不显示网络名、IP 和密钥。经其他设备接入的设备没有单独的时长和流量。
+
+显示设备列表时，每次刷新多计 1 次请求。
+
 ![状态页（示例数据）](docs/status-page.png)
 
 **接口：**
@@ -136,7 +148,7 @@ Cloudflare 免费版每天有 100,000 次 Durable Object 请求（每收到 20 �
 curl -H "Authorization: Bearer <STATS_TOKEN>" "https://<你的域名>/stats"
 ```
 
-返回在线节点数、当天的中继流量、拒绝次数、估算请求数、近 24 小时的每小时数据和限制配置等。状态页和接口都是只读的，不包含网络名、主机名、IP 或密钥。加 `?room=<房间名>` 查询其他房间，加 `?format=prometheus` 输出 Prometheus 格式。
+返回在线节点数、当天的中继流量、拒绝次数、估算请求数、近 24 小时的每小时数据和限制配置等。状态页和接口都是只读的，`/stats` 不包含网络名、主机名、IP 或密钥。设备列表的接口是 `/devices`，用 `DEVICES_TOKEN` 查询。加 `?room=<房间名>` 查询其他房间，加 `?format=prometheus` 输出 Prometheus 格式。
 
 计数按 UTC 日期清零，是近似值，以 Cloudflare 控制台为准。每次查询或页面刷新也计 1 次请求，建议间隔不少于 1 分钟。
 
@@ -185,7 +197,8 @@ easytier-ws-relay/
 │   │   │   ├── rpc_handler.js      # RPC 处理器
 │   │   │   ├── rpc_merger.js       # RPC 分片重组
 │   │   │   ├── socket_meta.js      # 连接元数据（休眠后恢复）
-│   │   │   └── stats.js            # 当日计数与额度估算
+│   │   │   ├── stats.js            # 当日计数与额度估算
+│   │   │   └── token_rejections.js # 接入密钥错误的合并计数
 │   │   ├── relay_room.js           # 中继房间实现
 │   │   ├── status_page.html        # 状态页
 │   │   └── status_page.js          # 状态页的响应与安全策略

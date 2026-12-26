@@ -11,6 +11,8 @@ export function saveSocketMeta(ws) {
     lastSeen: ws.lastSeen,
     pingedAt: ws.pingedAt,
     weAreInitiator: ws.weAreInitiator,
+    relayedBytes: ws.relayedBytes,
+    relayedAt: ws.relayedAt,
   });
 }
 

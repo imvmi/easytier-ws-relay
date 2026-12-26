@@ -23,6 +23,7 @@ const emptyDay = (now) => ({
   relayedBytes: 0,
   blockedPackets: 0,
   spoofedPackets: 0,
+  rejectedToken: 0, // only counted in the default room
   rejectedNetwork: 0,
   rejectedFull: 0,
   rejectedPeerId: 0,
@@ -37,6 +38,7 @@ export class Stats {
     this.today = emptyDay(now);
     this.hours = []; // oldest first, only hours in which something happened
     this.saveTimer = null;
+    this.beforeSave = null;
   }
 
   add(name, amount = 1, now = Date.now()) {
@@ -92,6 +94,7 @@ export class Stats {
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     try {
+      this.beforeSave?.();
       await this.storage.put(KEY, { ...this.today, hours: this.hours });
     } catch (e) {
       console.error('saving stats failed:', e.message);

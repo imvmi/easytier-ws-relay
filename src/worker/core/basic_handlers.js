@@ -1,4 +1,4 @@
-import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS, MAX_ONLINE_PEERS, MAX_FORWARD_COUNTER } from './constants.js';
+import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS, MAX_ONLINE_PEERS, MAX_FORWARD_COUNTER, mayRelay } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
 import { isNetworkAllowed, getAllowedNetworks } from './config.js';
@@ -156,6 +156,13 @@ export function handleForwarding(sourceWs, header, fullMessage, types, pm) {
     targetWs.send(fullMessage);
     pm.stats.add('relayedPackets');
     pm.stats.add('relayedBytes', fullMessage.length);
+    // Peers also exchange control messages through the server when they are connected directly.
+    if (!mayRelay(header.packetType, true)) {
+      for (const ws of [sourceWs, targetWs]) {
+        ws.relayedBytes = (ws.relayedBytes || 0) + fullMessage.length;
+        ws.relayedAt = Date.now();
+      }
+    }
   } catch (e) {
     console.error(`Forward to ${header.toPeerId} failed: ${e.message}`);
     releaseSocket(pm, targetWs);

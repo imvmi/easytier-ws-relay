@@ -36,6 +36,24 @@ function hasValidStatsToken(env) {
   return ACCESS_TOKEN_PATTERN.test(token) && token !== env.ACCESS_TOKEN;
 }
 
+// True for a request to the WebSocket path that carries some other token than ACCESS_TOKEN.
+export function isRejectedToken(pathname, env) {
+  return pathname.startsWith(`${getWsPath(env)}/`) && !isAuthorizedPath(pathname, env);
+}
+
+// The device list names devices, so it has a token of its own and is off unless that is set.
+export function hasValidDevicesToken(env) {
+  const token = env.DEVICES_TOKEN || '';
+  return ACCESS_TOKEN_PATTERN.test(token) && token !== env.ACCESS_TOKEN && token !== env.STATS_TOKEN;
+}
+
+// GET /devices with "Authorization: Bearer <DEVICES_TOKEN>".
+export function isAuthorizedDevicesRequest(request, env) {
+  if (request.method !== 'GET' || new URL(request.url).pathname !== '/devices') return false;
+  if (!hasValidDevicesToken(env)) return false;
+  return safeEqual(request.headers.get('Authorization') || '', `Bearer ${env.DEVICES_TOKEN}`);
+}
+
 // GET /stats with "Authorization: Bearer <STATS_TOKEN>".
 export function isAuthorizedStatsRequest(request, env) {
   if (request.method !== 'GET' || new URL(request.url).pathname !== '/stats') return false;

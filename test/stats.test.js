@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Stats, toPrometheus } from '../src/worker/core/stats.js';
-import { isAuthorizedStatsRequest, isStatusPageRequest } from '../src/worker/core/config.js';
+import { isAuthorizedDevicesRequest, isAuthorizedStatsRequest, isRejectedToken, isStatusPageRequest } from '../src/worker/core/config.js';
 
 const NOON = Date.UTC(2026, 0, 1, 12);
 const NEXT_DAY = Date.UTC(2026, 0, 2);
@@ -100,4 +100,28 @@ test('the status page is off unless a valid stats token is set', () => {
   assert.equal(isStatusPageRequest(request('/'), env), false);
   assert.equal(isStatusPageRequest(request('/status'), { ACCESS_TOKEN: env.ACCESS_TOKEN }), false);
   assert.equal(isStatusPageRequest(request('/status'), { ...env, STATS_TOKEN: env.ACCESS_TOKEN }), false);
+});
+
+test('the device list needs a token that is used for nothing else', () => {
+  const env = { ACCESS_TOKEN: 'access-token-123456', STATS_TOKEN: 'stats-token-1234567', DEVICES_TOKEN: 'devices-token-12345' };
+  const allowed = (token, e = env, path = '/devices', method = 'GET') =>
+    isAuthorizedDevicesRequest(new Request(`https://x${path}`, { method, headers: { Authorization: `Bearer ${token}` } }), e);
+  assert.equal(allowed(env.DEVICES_TOKEN), true);
+  assert.equal(allowed(env.STATS_TOKEN), false);
+  assert.equal(allowed(env.ACCESS_TOKEN), false);
+  assert.equal(allowed(env.DEVICES_TOKEN, env, '/stats'), false);
+  assert.equal(allowed(env.DEVICES_TOKEN, env, '/devices', 'POST'), false);
+  assert.equal(allowed('', { ...env, DEVICES_TOKEN: undefined }), false); // off by default
+  assert.equal(allowed('undefined', { ...env, DEVICES_TOKEN: undefined }), false);
+  assert.equal(allowed(env.STATS_TOKEN, { ...env, DEVICES_TOKEN: env.STATS_TOKEN }), false);
+  assert.equal(allowed(env.ACCESS_TOKEN, { ...env, DEVICES_TOKEN: env.ACCESS_TOKEN }), false);
+});
+
+test('only wrong tokens on the WebSocket path count as such', () => {
+  const env = { ACCESS_TOKEN: 'access-token-123456' };
+  assert.equal(isRejectedToken('/ws/guess', env), true);
+  assert.equal(isRejectedToken('/ws/access-token-123456', env), false);
+  assert.equal(isRejectedToken('/ws/access-token-123456/', env), false);
+  assert.equal(isRejectedToken('/wp-login.php', env), false);
+  assert.equal(isRejectedToken('/guess/x', { ...env, WS_PATH: 'x' }), false);
 });
