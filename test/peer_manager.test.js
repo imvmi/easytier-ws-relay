@@ -93,3 +93,26 @@ test('state survives a restart only for peers that are still reachable', () => {
   assert.equal(pm.restoreInfo(G, 2, { peerId: 2 }, 1), false);
   assert.deepEqual(known(pm), [1, 4]);
 });
+
+test('the device list tells direct connections, relayed data and devices behind others', () => {
+  const pm = new PeerManager();
+  const S = MY_PEER_ID;
+  const sockets = [1, 2, 3].map((pid) => connect(pm, pid));
+  sockets.forEach((ws, i) => {
+    pm.updatePeerInfo(G, i + 1, { peerId: i + 1, version: 2, hostname: `dev-${i + 1}`, ipv4Addr: { addr: 1 } });
+    ws.connectedAt = 100 + i;
+  });
+  sockets[2].relayedBytes = 50;
+  sockets[2].relayedAt = 7;
+  report(pm, 1, { 1: [S, 2, 9], 2: [S, 1], 9: [1] });
+  report(pm, 2, { 2: [S, 1], 1: [S, 2, 9], 9: [1] });
+  report(pm, 3, { 3: [S] });
+  pm.updatePeerInfo(G, 9, { peerId: 9, hostname: 'dev-9' });
+
+  assert.deepEqual(pm.listDevices(), [{ devices: [
+    { name: 'dev-1', directPeers: 2, connectedAt: 100, relayedBytes: 0, relayedAt: 0 },
+    { name: 'dev-2', directPeers: 1, connectedAt: 101, relayedBytes: 0, relayedAt: 0 },
+    { name: 'dev-3', directPeers: 0, connectedAt: 102, relayedBytes: 50, relayedAt: 7 },
+    { name: 'dev-9', directPeers: 1, via: 'dev-1' },
+  ] }]);
+});

@@ -338,6 +338,30 @@ export class PeerManager {
     return !!this.routeTo(groupKey, peerId);
   }
 
+  // For the owner's device list. Networks are not named, and addresses and ids stay out of it.
+  listDevices() {
+    return [...this.peersByGroup.entries()].filter(([, peers]) => peers.size > 0).map(([groupKey, peers]) => {
+      const infos = this._getPeerInfosMap(groupKey, false);
+      const nameOf = (pid) => String(infos?.get(pid)?.hostname || '').slice(0, 64);
+      const ids = new Set([...peers.keys(), ...(infos?.keys() || [])]);
+      ids.delete(MY_PEER_ID);
+      const neighbors = new Map([...ids].map((pid) => [pid, this._linksOf(groupKey, pid)?.neighbors || new Set()]));
+      const devices = [...ids].filter((pid) => this.isReachable(groupKey, pid)).map((pid) => {
+        const ws = peers.get(pid);
+        const device = {
+          name: nameOf(pid),
+          directPeers: [...ids].filter((other) => other !== pid
+            && (neighbors.get(pid).has(other) || neighbors.get(other).has(pid))).length,
+        };
+        if (ws) {
+          return { ...device, connectedAt: ws.connectedAt, relayedBytes: ws.relayedBytes || 0, relayedAt: ws.relayedAt || 0 };
+        }
+        return { ...device, via: nameOf(this.routeTo(groupKey, pid).peerId) };
+      });
+      return { devices: devices.sort((a, b) => a.name.localeCompare(b.name)) };
+    });
+  }
+
   listPeerIdsInGroup(groupKey) {
     const peers = this._getPeersMap(groupKey, false);
     return peers ? Array.from(peers.keys()) : [];

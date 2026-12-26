@@ -10,7 +10,7 @@ import { handleHandshake, handlePing, handleForwarding } from './core/basic_hand
 import { handleRpcReq, handleRpcResp } from './core/rpc_handler.js';
 import { PeerManager } from './core/peer_manager.js';
 import { randomU64String } from './core/crypto.js';
-import { isAuthorizedPath, isAuthorizedStatsRequest } from './core/config.js';
+import { hasValidDevicesToken, isAuthorizedDevicesRequest, isAuthorizedPath, isAuthorizedStatsRequest } from './core/config.js';
 import { releaseSocket, saveSocketMeta } from './core/socket_meta.js';
 import { debug } from './core/debug.js';
 import { Stats, toPrometheus } from './core/stats.js';
@@ -26,6 +26,9 @@ export class RelayRoom {
     this.env = env;
     this.types = loadProtos();
     this.stats = new Stats(state.storage);
+    // Saving counters is the last thing before hibernation, so it also keeps those of the sockets.
+    this.stats.beforeSave = () => this._openSockets()
+      .filter((ws) => ws.relayedAt >= ws.metaSavedAt).forEach(saveSocketMeta);
     this.relayBlocked = BLOCK_RELAY_DATA;
     this.infoStore = new InfoStore(state.storage, this.types);
     this.peerManager = new PeerManager(this.infoStore, this.stats);
@@ -43,7 +46,15 @@ export class RelayRoom {
   async fetch(request) {
     this.stats.add('requests');
     if (isAuthorizedStatsRequest(request, this.env)) return this._statsResponse(request);
+    if (isAuthorizedDevicesRequest(request, this.env)) {
+      return Response.json({ networks: this.peerManager.listDevices() }, { headers: { 'Cache-Control': 'no-store' } });
+    }
     const url = new URL(request.url);
+    // Only the Worker itself sends this: it passes on no other POST request.
+    if (request.method === 'POST' && url.pathname === '/rejected-tokens') {
+      this.stats.add('rejectedToken', Number(url.searchParams.get('count')) || 0);
+      return new Response(null, { status: 204 });
+    }
     if (!isAuthorizedPath(url.pathname, this.env)) {
       return new Response('Not found', { status: 404 });
     }
@@ -96,6 +107,7 @@ export class RelayRoom {
         maxConnsPerIp: MAX_CONNS_PER_IP,
         maxOnlinePeers: MAX_ONLINE_PEERS,
         maxControlMsgsPerSec: MAX_CONTROL_MSGS_PER_SEC,
+        deviceList: hasValidDevicesToken(this.env),
       },
     };
     const headers = { 'Cache-Control': 'no-store' };
@@ -282,6 +294,8 @@ export class RelayRoom {
     ws.connectedAt = meta.connectedAt || Date.now();
     ws.lastSeen = meta.lastSeen || Date.now();
     ws.pingedAt = meta.pingedAt || 0;
+    ws.relayedBytes = meta.relayedBytes || 0;
+    ws.relayedAt = meta.relayedAt || 0;
     ws.metaSavedAt = 0;
     ws.serverSessionId = meta.serverSessionId || randomU64String();
     ws.weAreInitiator = !!meta.weAreInitiator;
