@@ -105,13 +105,15 @@ easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网�
 
 设置 `STATS_TOKEN` 后，打开 `https://<你的域名>/status` 并输入该密钥，可查看在线设备、流量、额度用量和拦截次数。设备列表会显示设备名，不显示 IP 和网络名。
 
-该密钥的格式要求与 `ACCESS_TOKEN` 相同，但两者不能一样，同样不要公开。
+该密钥至少 10 位，不要公开，建议使用不易猜到的随机内容。打开 `/status` 显示 `Not found`，说明 `STATS_TOKEN` 没有设置成功。
 
 也可以用接口接入监控系统，加 `?format=prometheus` 输出 Prometheus 格式。每次查询计 1 次请求，建议间隔不少于 1 分钟：
 
 ```bash
 curl -H "Authorization: Bearer <STATS_TOKEN>" "https://<你的域名>/stats"
 ```
+
+密钥含中文等特殊字符时，这里要填 URL 编码后的内容。
 
 ### 免费额度
 

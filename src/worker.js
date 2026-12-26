@@ -3,7 +3,7 @@
 import { EtWsRelay } from './worker/relay_room';
 import {
   getAllowedNetworks, getLocationHint, hasValidAccessToken, isAuthorizedPath, isAuthorizedStatsRequest,
-  isRejectedToken, isStatusPageRequest,
+  hasValidStatsToken, isRejectedToken, isStatusPageRequest,
 } from './worker/core/config.js';
 import { TokenRejections } from './worker/core/token_rejections.js';
 import { connect } from './worker/core/refusals.js';
@@ -66,7 +66,10 @@ export default {
       return getRoom(env, searchParams).fetch(request);
     }
 
-    if (isStatusPageRequest(request, env)) return statusPageResponse();
+    if (isStatusPageRequest(request, env)) {
+      if (!hasValidStatsToken(env)) return new Response('STATS_TOKEN is too short: set it to 10+ characters', { status: 503 });
+      return statusPageResponse();
+    }
 
     return new Response('Not found', { status: 404 });
   },
