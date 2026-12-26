@@ -1,4 +1,4 @@
-import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS } from './constants.js';
+import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS, MAX_ONLINE_PEERS, MAX_FORWARD_COUNTER } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
 import { isNetworkAllowed, getAllowedNetworks } from './config.js';
@@ -8,6 +8,7 @@ const WS_OPEN = (typeof WebSocket !== 'undefined' && WebSocket.OPEN) ? WebSocket
 
 // Network names end up in map keys and storage keys.
 const MAX_NETWORK_NAME_BYTES = 128;
+const FORWARD_COUNTER_OFFSET = 10;
 
 export function handleHandshake(ws, header, payload, types, pm) {
   try {
@@ -92,6 +93,12 @@ export function handleHandshake(ws, header, payload, types, pm) {
       try { existingWs.close(1000, 'stale, replaced by reconnect'); } catch (_) { }
     }
 
+    if (MAX_ONLINE_PEERS > 0 && pm.listPeerIdsInGroup(groupKey).length >= MAX_ONLINE_PEERS) {
+      console.error(`Rejecting handshake: network "${clientNetworkName}" already has ${MAX_ONLINE_PEERS} peers`);
+      ws.close(1013, 'network full');
+      return;
+    }
+
     if (!verified) pm.networkDigests.set(clientNetworkName, digestHex);
     ws.groupKey = groupKey;
     ws.peerId = req.myPeerId;
@@ -133,26 +140,21 @@ export function handlePing(ws, header, payload) {
 }
 
 export function handleForwarding(sourceWs, header, fullMessage, types, pm) {
-  const targetPeerId = header.toPeerId;
-  const targetWs = pm.getPeerWs(targetPeerId, sourceWs && sourceWs.groupKey);
+  const groupKey = sourceWs.groupKey;
+  const targetWs = pm.routeTo(groupKey, header.toPeerId);
+  if (!targetWs || targetWs === sourceWs || targetWs.readyState !== WS_OPEN) return;
+  if (header.forwardCounter > MAX_FORWARD_COUNTER) return;
 
-  if (targetWs && targetWs.readyState === WS_OPEN) {
-    const srcGroup = sourceWs && sourceWs.groupKey;
-    const dstGroup = targetWs && targetWs.groupKey;
-    if (srcGroup && dstGroup && srcGroup !== dstGroup) {
-      return;
-    }
+  fullMessage.writeUInt8(Math.min(header.forwardCounter + 1, 255), FORWARD_COUNTER_OFFSET);
+  try {
+    targetWs.send(fullMessage);
+  } catch (e) {
+    console.error(`Forward to ${header.toPeerId} failed: ${e.message}`);
+    releaseSocket(pm, targetWs);
     try {
-      targetWs.send(fullMessage);
-    } catch (e) {
-      console.error(`Forward to ${targetPeerId} failed: ${e.message}`);
-      pm.removePeer(targetWs);
-      try {
-        pm.broadcastRouteUpdate(types, srcGroup);
-      } catch (err) {
-        console.error(`Broadcast after forward failure failed: ${err.message}`);
-      }
+      pm.broadcastRouteUpdate(types, groupKey);
+    } catch (err) {
+      console.error(`Broadcast after forward failure failed: ${err.message}`);
     }
-  } else {
   }
 }

@@ -12,7 +12,7 @@ keep_vars = true
 # [vars]
 # WS_PATH = "ws"
 # EASYTIER_DISABLE_RELAY = "0"
-# EASYTIER_COMPRESS_RPC = "1"
+# EASYTIER_BLOCK_RELAY_DATA = "0"
 # LOCATION_HINT = "apac"
 
 [durable_objects]

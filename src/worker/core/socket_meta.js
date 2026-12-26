@@ -3,6 +3,7 @@ export function saveSocketMeta(ws) {
   ws.metaSavedAt = Date.now();
   ws.serializeAttachment?.({
     peerId: ws.peerId,
+    clientIp: ws.clientIp,
     groupKey: ws.groupKey,
     domainName: ws.domainName,
     serverSessionId: ws.serverSessionId,

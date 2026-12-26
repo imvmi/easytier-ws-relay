@@ -1,8 +1,13 @@
 import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String, sha256 } from './crypto.js';
-import { gzipMaybe, gunzipMaybe, isCompressionAvailable } from './compress.js';
+import { readRouteInfos } from './route_info.js';
 import { mergeRpcPieces } from './rpc_merger.js';
+
+// The only compression the protocol defines is Zstd. We never offer it (acceptedAlgo is None), so
+// official clients do not send it, and there is no decompressor to attack.
+const COMPRESSION_NONE = 1;
+const isCompressed = (packet) => (packet.compressionInfo?.algo || 0) > COMPRESSION_NONE;
 
 // Helper to convert transactionId to proper format for protobuf int64
 function toLongForProto(value) {
@@ -58,6 +63,7 @@ function getPeerCenterState(pm, groupKey) {
     s = {
       globalPeerMap: new Map(),
       digest: '0',
+      lastTouch: Date.now(), // or the cleanup below would discard it right away
     };
     pm.peerCenterByGroup.set(k, s);
   }
@@ -127,20 +133,8 @@ function sendRpcResponse(ws, toPeerId, reqRpcPacket, types, responseBodyBytes) {
     console.error(`sendRpcResponse aborted: socket not open (readyState=${ws ? ws.readyState : 'nil'}) toPeer=${toPeerId}`);
     return;
   }
-  const compressEnabled = process.env.EASYTIER_COMPRESS_RPC !== '0';
-  let responseBody = responseBodyBytes;
-  let compressionInfo = { algo: 1, acceptedAlgo: 1 };
-  if (compressEnabled && responseBodyBytes && responseBodyBytes.length > 256 && isCompressionAvailable()) {
-    try {
-      responseBody = gzipMaybe(responseBodyBytes);
-      compressionInfo = { algo: 2, acceptedAlgo: 1 };
-    } catch (e) {
-      console.warn(`Compress rpc response failed: ${e.message}`);
-    }
-  }
-
   const rpcResponsePayload = {
-    response: responseBody,
+    response: responseBodyBytes,
     error: null,
     runtimeUs: 0,
   };
@@ -186,7 +180,7 @@ function sendRpcResponse(ws, toPeerId, reqRpcPacket, types, responseBodyBytes) {
     totalPieces: 1,
     pieceIdx: 0,
     traceId: reqRpcPacket.traceId,
-    compressionInfo,
+    compressionInfo: { algo: COMPRESSION_NONE, acceptedAlgo: COMPRESSION_NONE },
   };
   const rpcPacketBytes = types.RpcPacket.encode(rpcRespPacket).finish();
   const buf = wrapPacket(createHeader, MY_PEER_ID, toPeerId, PacketType.RpcResp, rpcPacketBytes, ws);
@@ -236,14 +230,9 @@ export function handleRpcReq(ws, header, payload, types, pm) {
     }
     console.log(`handleRpcReq: from=${header.fromPeerId} transactionId=${txIdValue} (${txIdType}) ${txIdDetails} raw=${JSON.stringify(txId)}`);
 
-    if (rpcPacket.compressionInfo && rpcPacket.compressionInfo.algo > 1 && isCompressionAvailable()) {
-      try {
-        rpcPacket.body = gunzipMaybe(rpcPacket.body);
-        rpcPacket.compressionInfo.algo = 1;
-      } catch (e) {
-        console.error(`RpcPacket decompress failed from ${header.fromPeerId}: ${e.message}`);
-        return;
-      }
+    if (isCompressed(rpcPacket)) {
+      console.warn(`drop compressed RPC from ${header.fromPeerId}`);
+      return;
     }
     const descriptor = rpcPacket.descriptor;
 
@@ -258,17 +247,18 @@ export function handleRpcReq(ws, header, payload, types, pm) {
     }
 
     if ((descriptor.serviceName === 'peer_rpc.PeerCenterRpc' || descriptor.serviceName === 'PeerCenterRpc')
-      && (descriptor.protoName === 'peer_rpc' || !descriptor.protoName)) {
+      && (descriptor.protoName === 'peer_rpc' || descriptor.protoName === 'PeerCenterRpc' || !descriptor.protoName)) {
+      // Method indexes start at 1, in the order of the .proto service definition.
       const groupKey = ws && ws.groupKey ? String(ws.groupKey) : '';
       const state = getPeerCenterState(pm, groupKey);
-      if (descriptor.methodIndex === 0) {
+      if (descriptor.methodIndex === 1) {
         const req = types.ReportPeersRequest.decode(innerReqBody);
-        const myPeerId = req.myPeerId;
+        const myPeerId = header.fromPeerId; // authenticated, unlike req.myPeerId
         const peers = req.peerInfos || { directPeers: {} };
 
         const directPeers = {};
         if (peers.directPeers) {
-          for (const [dstPeerId, info] of Object.entries(peers.directPeers)) {
+          for (const [dstPeerId, info] of Object.entries(peers.directPeers).slice(0, MAX_PEERS_PER_GROUP)) {
             directPeers[String(dstPeerId)] = { latencyMs: (info && typeof info.latencyMs === 'number') ? info.latencyMs : 0 };
           }
         }
@@ -282,7 +272,7 @@ export function handleRpcReq(ws, header, payload, types, pm) {
         return;
       }
 
-      if (descriptor.methodIndex === 1) {
+      if (descriptor.methodIndex === 2) {
         const req = types.GetGlobalPeerMapRequest.decode(innerReqBody);
         const reqDigest = req.digest !== undefined && req.digest !== null ? String(req.digest) : '0';
         if (reqDigest === state.digest && reqDigest !== '0') {
@@ -311,6 +301,7 @@ export function handleRpcReq(ws, header, payload, types, pm) {
       const desc = descriptor || {};
       const fromPeerId = header.fromPeerId;
       console.log(`RPC Request descriptor from ${fromPeerId}: domain=${desc.domainName}, service=${desc.serviceName}, proto=${desc.protoName}, method=${desc.methodIndex}`);
+      if (req.peerInfos) req.peerInfos.items = readRouteInfos(types, innerReqBody);
       const peerInfosCount = req.peerInfos ? req.peerInfos.items.length : 0;
       const hasConnBitmap = !!req.connBitmap;
       const hasForeignNet = !!req.foreignNetworkInfos;
@@ -366,14 +357,9 @@ export function handleRpcResp(ws, header, payload, types, pm) {
       txIdDetails = '';
     }
     console.log(`handleRpcResp: transactionId=${txIdValue} (${txIdType}) ${txIdDetails} raw=${JSON.stringify(txId)}`);
-    if (rpcPacket.compressionInfo && rpcPacket.compressionInfo.algo > 1 && isCompressionAvailable()) {
-      try {
-        rpcPacket.body = gunzipMaybe(rpcPacket.body);
-        rpcPacket.compressionInfo.algo = 1;
-      } catch (e) {
-        console.error(`RpcResp decompress failed from ${header.fromPeerId}: ${e.message}`);
-        return;
-      }
+    if (isCompressed(rpcPacket)) {
+      console.warn(`drop compressed RPC from ${header.fromPeerId}`);
+      return;
     }
 
     const descriptor = rpcPacket.descriptor || {};
@@ -428,23 +414,24 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types, pm) {
   }
   pm.onRouteSessionAck(groupKey, fromPeerId, syncReq.mySessionId, ws.weAreInitiator);
 
-  let changed = false;
+  let changed = !!syncReq.connBitmap && pm.updateLinks(groupKey, fromPeerId, syncReq.connBitmap);
   if (syncReq.peerInfos && syncReq.peerInfos.items) {
     const items = syncReq.peerInfos.items;
     if (items.length > MAX_PEERS_PER_GROUP) {
       console.warn(`SyncRouteInfo from ${fromPeerId} carries ${items.length} peer infos; processing only ${MAX_PEERS_PER_GROUP}`);
     }
     items.slice(0, MAX_PEERS_PER_GROUP).forEach(info => {
-      if (info.peerId !== MY_PEER_ID) {
-        // A connected peer speaks for itself: nobody else may overwrite its route.
-        if (info.peerId !== fromPeerId && pm.getPeerWs(info.peerId, groupKey)) return;
-        const prev = pm._getPeerInfosMap(groupKey, false)?.get(info.peerId);
-        pm.updatePeerInfo(groupKey, info.peerId, info, fromPeerId);
-        if (!prev || prev.version !== info.version || String(prev.peerRouteId) !== String(info.peerRouteId)) changed = true;
+      const pid = info.peerId;
+      if (pid === MY_PEER_ID) return;
+      const prev = pm._getPeerInfosMap(groupKey, false)?.get(pid);
+      if (pid !== fromPeerId) {
+        // A connected peer speaks for itself, and a known one behind another peer is described by
+        // the peer that leads to it. Everyone else only echoes what they learned from us.
+        if (pm.getPeerWs(pid, groupKey)) return;
+        if (prev && !pm.isBehind(groupKey, pid, fromPeerId)) return;
       }
-      if (info.peerId === MY_PEER_ID) {
-        pm.updatePeerInfo(groupKey, info.peerId, info);
-      }
+      pm.updatePeerInfo(groupKey, pid, info);
+      if (!prev || prev.version !== info.version || String(prev.peerRouteId) !== String(info.peerRouteId)) changed = true;
     });
   }
 
@@ -453,9 +440,6 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types, pm) {
     sessionId: ws.serverSessionId
   };
   const respBytes = types.SyncRouteInfoResponse.encode(respPayload).finish();
-  if (reqRpcPacket.compressionInfo && reqRpcPacket.compressionInfo.algo > 1) {
-    console.warn(`Client sent COMPRESSED RPC body (Algo: ${reqRpcPacket.compressionInfo.algo}). We might have failed to decode it correctly if we didn't decompress.`);
-  }
 
   // Respond with SyncRouteInfoResponse - wrapped in try-catch to ensure response always sends
   // This fixes the "sync_route_info failed timeout" error that prevents DO hibernation
