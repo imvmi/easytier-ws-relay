@@ -59,14 +59,30 @@ export class RelayRoom {
       ws.lastSeen = Date.now();
       const header = parseHeader(buffer);
       if (!header) {
-        console.error('[ws] parseHeader failed, raw hex=', buffer.toString('hex'));
+        console.error(`[ws] parseHeader failed, len=${buffer.length}`);
         return;
       }
       console.log(`[ws] header from=${header.fromPeerId} to=${header.toPeerId} type=${header.packetType} len=${header.len}`);
       const payload = buffer.subarray(HEADER_SIZE);
+
+      // Security gate: only a HandShake may arrive before a peer identity exists.
+      // For every other packet the sender must have completed a handshake, and the
+      // frame's source id must equal this socket's authenticated peer id. This blocks
+      // source spoofing, impersonating the server (MY_PEER_ID), and pre-handshake
+      // RPC/forwarding (topology read + route injection) from an un-authenticated socket.
+      if (header.packetType !== PacketType.HandShake) {
+        if (!ws.peerId) {
+          console.warn(`[ws] drop packet type=${header.packetType} before handshake`);
+          return;
+        }
+        if (header.fromPeerId !== ws.peerId || header.fromPeerId === MY_PEER_ID) {
+          console.warn(`[ws] drop spoofed packet: from=${header.fromPeerId} authenticated=${ws.peerId}`);
+          return;
+        }
+      }
+
       switch (header.packetType) {
         case PacketType.HandShake:
-          console.log(`[ws] -> handleHandshake payload hex=${payload.toString('hex')}`);
           handleHandshake(ws, header, payload, this.types);
           break;
         case PacketType.Ping:
