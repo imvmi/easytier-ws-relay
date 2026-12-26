@@ -68,7 +68,7 @@ npm run deploy
 
 ## 配置变量
 
-除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN` 和 `NETWORK_SECRETS` 用 Secret 类型，其余用文本类型。
+除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN`、`NETWORK_SECRETS` 和 `STATS_TOKEN` 用 Secret 类型，其余用文本类型。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
@@ -80,6 +80,9 @@ npm run deploy
 | `EASYTIER_MAX_CONNS_PER_IP` | `32` | 每个房间内单个 IP 的连接数上限，超出返回 429。`0` 为不限 |
 | `EASYTIER_MAX_ONLINE_PEERS` | `128` | 每个网络同时在线的节点数上限。`0` 为不限 |
 | `EASYTIER_MAX_CONTROL_MSGS_PER_SEC` | `50` | 单个连接每秒发给服务端的控制消息数，允许 10 秒的突发量，超出则断开。不限制中继数据。`0` 为不限 |
+| `EASYTIER_DAILY_REQUEST_LIMIT` | `100000` | 每天的请求额度，[用到 90% 时暂停中继数据](#免费额度保护)。`0` 为不限，付费版请设为 `0` |
+| `STATS_TOKEN` | 无 | [监控接口](#监控)的密钥，不设置则关闭，使用 Secret 类型 |
+| `EASYTIER_DEBUG` | `0` | 设为 `1` 输出每个数据包的日志，只用于排查问题 |
 | `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
 
 可选变量也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
@@ -104,6 +107,26 @@ npm run network-digest -- my-network
 
 格式有误时，服务会拒绝所有连接，`/healthz` 会给出提示。更换 `network-secret` 后要同步更新这个变量。
 
+### 免费额度保护
+
+Cloudflare 免费版每天有 100,000 次 Durable Object 请求（每收到 20 条 WebSocket 消息计 1 次），UTC 0 点（北京时间 8 点）重置。用完后整个服务都会中断，而消耗最多的是中继数据。
+
+因此估算用量达到 `EASYTIER_DAILY_REQUEST_LIMIT` 的 90% 时，服务端会暂停中继数据，到重置时恢复。已直连的节点不受影响，节点仍可接入和打洞，但**只能靠中继通信的节点在此期间不通**。
+
+用量按房间分别估算，不含同一账号下其他房间和其他 Worker 的用量。使用多个房间时请把额度分摊给每个房间。
+
+### 监控
+
+设置 Secret `STATS_TOKEN` 后可以查询运行状态。格式要求与 `ACCESS_TOKEN` 相同，但两者不能一样。
+
+```bash
+curl -H "Authorization: Bearer <STATS_TOKEN>" "https://<你的域名>/stats"
+```
+
+返回在线节点数、当天的中继流量、拒绝次数和估算请求数等。接口只读，不包含网络名、主机名、IP 或密钥。加 `?room=<房间名>` 查询其他房间，加 `?format=prometheus` 输出 Prometheus 格式。
+
+计数按 UTC 日期清零，是近似值，以 Cloudflare 控制台为准。每次查询也计 1 次请求，建议间隔不少于 1 分钟。
+
 ## 本地开发
 
 ```bash
@@ -112,6 +135,7 @@ cp .dev.vars.example .dev.vars  # 然后填写 ACCESS_TOKEN
 npm run dev    # 监听所有网卡，局域网内的设备可以连接
 npm run start  # 只监听本机
 npm test       # 运行单元测试
+npm run test:e2e  # 用官方 EasyTier 客户端做端到端测试（仅 Linux x86_64，会下载客户端）
 ```
 
 本地开发时，变量写在项目根目录的 `.dev.vars` 文件中（已被 Git 忽略）。
@@ -135,6 +159,7 @@ easytier-ws-relay/
 │   │   │   ├── conn_bitmap.js      # 节点连接关系编解码
 │   │   │   ├── constants.js        # 常量定义
 │   │   │   ├── crypto.js           # 加密功能
+│   │   │   ├── debug.js            # 调试日志开关
 │   │   │   ├── info_store.js       # 路由信息持久化（休眠后恢复）
 │   │   │   ├── packet.js           # 数据包处理
 │   │   │   ├── peer_manager.js     # 对等节点管理
@@ -144,10 +169,11 @@ easytier-ws-relay/
 │   │   │   ├── route_info.js       # 路由信息编解码（保留未知字段）
 │   │   │   ├── rpc_handler.js      # RPC 处理器
 │   │   │   ├── rpc_merger.js       # RPC 分片重组
-│   │   │   └── socket_meta.js      # 连接元数据（休眠后恢复）
+│   │   │   ├── socket_meta.js      # 连接元数据（休眠后恢复）
+│   │   │   └── stats.js            # 当日计数与额度估算
 │   │   └── relay_room.js           # 中继房间实现
 │   └── worker.js                   # Worker 入口文件
-├── scripts/                # 辅助脚本
+├── scripts/                # 辅助脚本与端到端测试
 ├── test/                   # 单元测试
 ├── package.json            # 项目配置
 ├── package-lock.json       # 依赖锁定文件

@@ -10,6 +10,14 @@ const WS_OPEN = (typeof WebSocket !== 'undefined' && WebSocket.OPEN) ? WebSocket
 const MAX_NETWORK_NAME_BYTES = 128;
 const FORWARD_COUNTER_OFFSET = 10;
 
+// Official clients retry a closed connection every second, and each attempt counts against the
+// Cloudflare quota. Refusals that a retry cannot fix are therefore left unanswered: the socket has
+// no identity, so it can do nothing, and the handshake timeout closes it.
+function refuse(pm, counter, reason) {
+  console.error(`Refusing handshake: ${reason}`);
+  pm.stats.add(counter);
+}
+
 export function handleHandshake(ws, header, payload, types, pm) {
   try {
     const req = types.HandshakeRequest.decode(payload);
@@ -44,8 +52,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
     const clientDigest = req.networkSecretDigrest ? Buffer.from(req.networkSecretDigrest) : Buffer.alloc(0);
     const digestHex = clientDigest.toString('hex');
     if (!isNetworkAllowed(process.env, clientNetworkName, clientDigest)) {
-      console.error(`Rejecting handshake from ${req.myPeerId}: network not in NETWORK_SECRETS or wrong secret`);
-      ws.close();
+      refuse(pm, 'rejectedNetwork', 'network not in NETWORK_SECRETS or wrong secret');
       return;
     }
     // With NETWORK_SECRETS the digest is already proven; first-come registration is only the fallback.
@@ -53,8 +60,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
     const existingDigest = verified ? digestHex : pm.networkDigests.get(clientNetworkName);
     if (existingDigest && existingDigest !== digestHex) {
       // Never log the digests themselves: they are the network's shared authenticator.
-      console.error(`Rejecting handshake from ${req.myPeerId}: network secret digest mismatch for network "${clientNetworkName}"`);
-      ws.close();
+      refuse(pm, 'rejectedNetwork', `wrong secret for network "${clientNetworkName}"`);
       return;
     }
     const groupKey = `${clientNetworkName}:${digestHex}`;
@@ -85,6 +91,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
       const idleMs = Date.now() - (existingWs.lastSeen || 0);
       if (idleMs <= PEER_TAKEOVER_STALE_MS) {
         console.error(`Rejecting handshake: peer id ${req.myPeerId} already active in network "${clientNetworkName}" (idle ${idleMs}ms)`);
+        pm.stats.add('rejectedPeerId');
         ws.close();
         return;
       }
@@ -94,8 +101,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
     }
 
     if (MAX_ONLINE_PEERS > 0 && pm.listPeerIdsInGroup(groupKey).length >= MAX_ONLINE_PEERS) {
-      console.error(`Rejecting handshake: network "${clientNetworkName}" already has ${MAX_ONLINE_PEERS} peers`);
-      ws.close(1013, 'network full');
+      refuse(pm, 'rejectedFull', `network "${clientNetworkName}" already has ${MAX_ONLINE_PEERS} peers`);
       return;
     }
 
@@ -148,6 +154,8 @@ export function handleForwarding(sourceWs, header, fullMessage, types, pm) {
   fullMessage.writeUInt8(Math.min(header.forwardCounter + 1, 255), FORWARD_COUNTER_OFFSET);
   try {
     targetWs.send(fullMessage);
+    pm.stats.add('relayedPackets');
+    pm.stats.add('relayedBytes', fullMessage.length);
   } catch (e) {
     console.error(`Forward to ${header.toPeerId} failed: ${e.message}`);
     releaseSocket(pm, targetWs);

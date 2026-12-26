@@ -1,0 +1,247 @@
+// End-to-end test: official EasyTier clients talk through a local `wrangler dev`.
+// Usage: node scripts/e2e.mjs [client version]   (Linux x86_64; needs curl and unzip)
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { generateDigestFromStr } from '../src/worker/core/crypto.js';
+
+const CLIENT_SHA256 = {
+  '2.7.1': '8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a',
+  '2.6.4': '61b659eaedba658fa66fe47d17e1426cdd77e5d02fa15fed447bb4357c09dfd6',
+};
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const VERSION = process.argv[2] || '2.7.1';
+const NETWORK = 'e2e-net';
+const SECRET = 'e2e-secret';
+const ACCESS_TOKEN = crypto.randomBytes(16).toString('hex');
+const STATS_TOKEN = crypto.randomBytes(16).toString('hex');
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'easytier-e2e-'));
+const children = [];
+
+function start(name, command, args, options = {}) {
+  const log = fs.openSync(path.join(work, `${name}.log`), 'a');
+  // Own process group, so that wrangler's children stop with it.
+  const child = spawn(command, args, { stdio: ['ignore', log, log], detached: true, ...options });
+  child.on('error', (e) => console.error(`${name}: ${e.message}`));
+  children.push(child);
+  return child;
+}
+
+function stop(child, signal = 'SIGKILL') {
+  try {
+    process.kill(-child.pid, signal);
+  } catch { /* already gone */ }
+}
+
+async function freePort() {
+  const server = net.createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+async function until(what, seconds, check) {
+  const deadline = Date.now() + seconds * 1000;
+  let last;
+  while (Date.now() < deadline) {
+    try {
+      last = await check();
+      if (last === true) return;
+    } catch (e) {
+      last = e.message;
+    }
+    await sleep(500);
+  }
+  throw new Error(`timed out: ${what} (last: ${JSON.stringify(last)})`);
+}
+
+async function step(name, run) {
+  const startedAt = Date.now();
+  await run();
+  console.log(`ok - ${name} (${((Date.now() - startedAt) / 1000).toFixed(1)}s)`);
+}
+
+function installClient() {
+  const expected = CLIENT_SHA256[VERSION];
+  assert.ok(expected, `no known checksum for EasyTier ${VERSION}`);
+  const zip = path.join(work, 'easytier.zip');
+  const url = `https://github.com/EasyTier/EasyTier/releases/download/v${VERSION}/easytier-linux-x86_64-v${VERSION}.zip`;
+  execFileSync('curl', ['-fsSL', '--retry', '3', '-o', zip, url]);
+  const actual = crypto.createHash('sha256').update(fs.readFileSync(zip)).digest('hex');
+  assert.equal(actual, expected, 'checksum of the downloaded client');
+  execFileSync('unzip', ['-qj', zip, '-d', path.join(work, 'bin')]);
+  for (const bin of ['easytier-core', 'easytier-cli']) fs.chmodSync(path.join(work, 'bin', bin), 0o755);
+}
+
+const relayPort = await freePort();
+const relayUrl = `ws://127.0.0.1:${relayPort}/ws/${ACCESS_TOKEN}`;
+
+function startRelay(extraVars = {}) {
+  const vars = {
+    ACCESS_TOKEN,
+    STATS_TOKEN,
+    NETWORK_SECRETS: JSON.stringify({ [NETWORK]: `digest:${generateDigestFromStr(NETWORK, SECRET).toString('hex')}` }),
+    ...extraVars,
+  };
+  return start('relay', 'npx', [
+    'wrangler', 'dev', '--ip', '127.0.0.1', '--port', String(relayPort), '--inspector-port', '0',
+    '--persist-to', path.join(work, 'state'),
+    ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`]),
+  ], { cwd: ROOT, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' } });
+}
+
+async function startClient(name, ip, peer, { secret = SECRET, args = ['--no-listener'] } = {}) {
+  const rpc = await freePort();
+  const child = start(name, path.join(work, 'bin/easytier-core'), [
+    '--network-name', NETWORK, '--network-secret', secret, '--hostname', name, '-i', ip,
+    '--no-tun', '--disable-p2p', 'true', '--bind-device', 'false',
+    '--rpc-portal', `127.0.0.1:${rpc}`, '-p', peer, ...args,
+  ], { cwd: work });
+  return { name, rpc, child };
+}
+
+// Host names of the other clients that this client has a route to.
+function peersOf(client) {
+  const out = execFileSync(path.join(work, 'bin/easytier-cli'), ['-p', `127.0.0.1:${client.rpc}`, '-o', 'json', 'peer'], {
+    encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'ignore'],
+  });
+  return JSON.parse(out).map((p) => p.hostname).filter((h) => /^node-/.test(h) && h !== client.name).sort();
+}
+
+const sees = (client, ...names) => () => {
+  const peers = peersOf(client);
+  return JSON.stringify(peers) === JSON.stringify(names) || peers;
+};
+
+async function stats(query = '', token = STATS_TOKEN) {
+  return fetch(`http://127.0.0.1:${relayPort}/stats${query}`, { headers: { Authorization: `Bearer ${token}` } });
+}
+
+async function main() {
+  installClient();
+
+  const BODY = crypto.randomBytes(200_000).toString('hex');
+  const web = http.createServer((_, res) => res.end(BODY));
+  await new Promise((resolve) => web.listen(0, '127.0.0.1', resolve));
+  const webPort = web.address().port;
+  const [toA, toC, listenA] = [await freePort(), await freePort(), await freePort()];
+  const fetchThrough = (port) => async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(5000), headers: { Connection: 'close' } });
+    return (await res.text()) === BODY;
+  };
+
+  let relay = startRelay();
+  const healthy = async () => (await fetch(`http://127.0.0.1:${relayPort}/healthz`)).ok;
+  let a;
+  let b;
+
+  await step('relay starts', () => until('healthz', 60, healthy));
+
+  await step('clients find each other, also behind another client', async () => {
+    a = await startClient('node-a', '10.144.0.1', relayUrl, { args: ['-l', `tcp://127.0.0.1:${listenA}`] });
+    b = await startClient('node-b', '10.144.0.2', relayUrl, {
+      args: ['--no-listener',
+        '--port-forward', `tcp://127.0.0.1:${toA}/10.144.0.1:${webPort}`,
+        '--port-forward', `tcp://127.0.0.1:${toC}/10.144.0.3:${webPort}`],
+    });
+    await startClient('node-c', '10.144.0.3', `tcp://127.0.0.1:${listenA}`); // not on the relay
+    await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
+  });
+
+  await step('data passes through the relay', async () => {
+    await until('b reaches a', 30, fetchThrough(toA));
+    await until('b reaches c via a', 30, fetchThrough(toC));
+  });
+
+  await step('a wrong network secret is refused without a retry storm', async () => {
+    const before = (await (await stats()).json()).today;
+    const bad = await startClient('node-x', '10.144.0.9', relayUrl, { secret: 'wrong' });
+    await until('refusal is counted', 20, async () => (await (await stats()).json()).today.rejectedNetwork > before.rejectedNetwork);
+    await sleep(20_000);
+    stop(bad.child);
+    const after = (await (await stats()).json()).today;
+    const attempts = after.rejectedNetwork - before.rejectedNetwork;
+    console.log(`  ${attempts} refused attempts in about 20s`);
+    assert.ok(attempts <= 10, `${attempts} attempts`);
+    assert.deepEqual(peersOf(b), ['node-a', 'node-c']);
+  });
+
+  await step('stats are read-only numbers behind their own token', async () => {
+    const text = await (await stats()).text();
+    const { now, today } = JSON.parse(text);
+    assert.equal(now.onlinePeers, 2);
+    assert.equal(now.networks, 1);
+    assert.equal(now.relayBlocked, false);
+    assert.ok(today.relayedBytes > BODY.length, `relayedBytes ${today.relayedBytes}`);
+    assert.doesNotMatch(text, /node-|10\.144|e2e/);
+    assert.match(await (await stats('?format=prometheus')).text(), /^easytier_relay_online_peers 2$/m);
+    assert.equal((await stats('', ACCESS_TOKEN)).status, 404);
+    assert.equal((await stats('', 'x')).status, 404);
+  });
+
+  await step('still works after idling past hibernation', async () => {
+    await sleep(25_000);
+    await until('b sees a and c', 10, sees(b, 'node-a', 'node-c'));
+    await until('b reaches c via a', 10, fetchThrough(toC));
+  });
+
+  await step('clients and counters recover from a relay restart', async () => {
+    const before = (await (await stats()).json()).today;
+    await sleep(6000); // counters are saved after 5s
+    stop(relay);
+    await sleep(2000);
+    relay = startRelay();
+    await until('healthz', 60, healthy);
+    await until('b reaches a', 60, fetchThrough(toA));
+    await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
+    const after = (await (await stats()).json()).today;
+    if (after.day === before.day) assert.ok(after.messages > before.messages, 'message count survives');
+  });
+
+  await step('near the daily quota data stops, but peers stay known', async () => {
+    stop(relay);
+    await sleep(2000);
+    relay = startRelay({ EASYTIER_DAILY_REQUEST_LIMIT: '1' });
+    await until('healthz', 60, healthy);
+    await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
+    await assert.rejects(fetchThrough(toA)());
+    const { now, today } = await (await stats()).json();
+    assert.equal(now.relayBlocked, true);
+    assert.ok(today.blockedPackets > 0);
+    await sleep(15_000);
+    assert.deepEqual(peersOf(b), ['node-a', 'node-c']);
+  });
+
+  await step('a dead client disappears, with those behind it', async () => {
+    stop(a.child);
+    await until('b sees nobody', 100, sees(b));
+  });
+}
+
+let failed = false;
+try {
+  await main();
+} catch (e) {
+  failed = true;
+  console.error(`not ok - ${e.stack}`);
+} finally {
+  children.forEach((child) => stop(child));
+}
+if (failed) {
+  for (const file of fs.readdirSync(work).filter((f) => f.endsWith('.log'))) {
+    const tail = fs.readFileSync(path.join(work, file), 'utf8').split('\n').slice(-40).join('\n');
+    console.error(`\n--- ${file}\n${tail}`);
+  }
+}
+await sleep(500);
+fs.rmSync(work, { recursive: true, force: true });
+process.exit(failed ? 1 : 0);

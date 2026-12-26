@@ -13,6 +13,11 @@ export function hasValidAccessToken(env) {
   return ACCESS_TOKEN_PATTERN.test(env.ACCESS_TOKEN || '');
 }
 
+function safeEqual(a, b) {
+  const digest = (s) => crypto.createHash('sha256').update(s).digest();
+  return crypto.timingSafeEqual(digest(a), digest(b));
+}
+
 function getWsPath(env) {
   const path = (env.WS_PATH || '').trim().replace(/^\/+|\/+$/g, '');
   return '/' + (path || DEFAULT_WS_PATH);
@@ -21,9 +26,16 @@ function getWsPath(env) {
 // Clients connect to /<WS_PATH>/<ACCESS_TOKEN>. Without a valid token configured, nobody is let in.
 export function isAuthorizedPath(pathname, env) {
   if (!hasValidAccessToken(env)) return false;
-  const digest = (s) => crypto.createHash('sha256').update(s).digest();
-  const expected = `${getWsPath(env)}/${env.ACCESS_TOKEN}`;
-  return crypto.timingSafeEqual(digest(pathname.replace(/\/$/, '')), digest(expected));
+  return safeEqual(pathname.replace(/\/$/, ''), `${getWsPath(env)}/${env.ACCESS_TOKEN}`);
+}
+
+// GET /stats with "Authorization: Bearer <STATS_TOKEN>". Off unless STATS_TOKEN is set, and it must
+// differ from ACCESS_TOKEN: a monitoring system has no business holding the key to the network.
+export function isAuthorizedStatsRequest(request, env) {
+  if (request.method !== 'GET' || new URL(request.url).pathname !== '/stats') return false;
+  const token = env.STATS_TOKEN || '';
+  if (!ACCESS_TOKEN_PATTERN.test(token) || token === env.ACCESS_TOKEN) return false;
+  return safeEqual(request.headers.get('Authorization') || '', `Bearer ${token}`);
 }
 
 // NETWORK_SECRETS is a JSON object of the networks allowed in: name -> network-secret, or

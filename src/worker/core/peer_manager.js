@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_INFO_UNREACHABLE_MS, BLOCK_RELAY_DATA } from './constants.js';
 import { decodeConnBitmap, encodeConnBitmap } from './conn_bitmap.js';
+import { Stats } from './stats.js';
 import { encodeRouteInfo, encodeSyncRequest } from './route_info.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
@@ -59,8 +60,9 @@ const nextVersion = (current) => Math.max((current || 0) + 1, Math.floor(Date.no
 // one (nor with its own previous incarnation), so this must never become a module-level global.
 export class PeerManager {
   // store: optional InfoStore
-  constructor(store = null) {
+  constructor(store = null, stats = new Stats()) {
     this.store = store;
+    this.stats = stats;
     this.networkDigests = new Map(); // network name -> digest of the peers currently in it
     this.peerCenterByGroup = new Map();
     this.lastPeerCenterClean = 0;
