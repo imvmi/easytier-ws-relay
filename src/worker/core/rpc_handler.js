@@ -1,4 +1,4 @@
-import { MY_PEER_ID, PacketType } from './constants.js';
+import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP } from './constants.js';
 import { createHeader } from './packet.js';
 import { getPeerManager } from './peer_manager.js';
 import { wrapPacket, randomU64String, sha256 } from './crypto.js';
@@ -434,7 +434,11 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types) {
 
   let hasNewPeers = false;
   if (syncReq.peerInfos && syncReq.peerInfos.items) {
-    syncReq.peerInfos.items.forEach(info => {
+    const items = syncReq.peerInfos.items;
+    if (items.length > MAX_PEERS_PER_GROUP) {
+      console.warn(`SyncRouteInfo from ${fromPeerId} carries ${items.length} peer infos; processing only ${MAX_PEERS_PER_GROUP}`);
+    }
+    items.slice(0, MAX_PEERS_PER_GROUP).forEach(info => {
       if (info.peerId !== MY_PEER_ID) {
         const infos = pm()._getPeerInfosMap(groupKey, false);
         const isNew = !infos || !infos.has(info.peerId);

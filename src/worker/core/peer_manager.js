@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { MY_PEER_ID, PacketType } from './constants.js';
+import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
 
@@ -333,6 +333,12 @@ export class PeerManager {
   updatePeerInfo(groupKey, peerId, info) {
     const infos = this._getPeerInfosMap(groupKey, true);
     const isNew = !infos.has(peerId);
+    // Cap the route table per network: a client can otherwise inject an unbounded number
+    // of peer infos, which both grows memory without limit and makes every route push
+    // O(N^2) (an N*N conn bitmap broadcast to the whole group). Existing peers stay updatable.
+    if (isNew && infos.size >= MAX_PEERS_PER_GROUP) {
+      return;
+    }
     infos.set(peerId, info);
     if (isNew) {
       this.bumpAllPeerConnVersions(groupKey);
@@ -412,7 +418,11 @@ export class PeerManager {
       }
     }
     allPeers.add(targetPeerId);
-    const relevantPeers = [MY_PEER_ID, ...Array.from(allPeers).filter(p => p !== MY_PEER_ID).sort((a, b) => Number(a) - Number(b))];
+    let relevantPeers = [MY_PEER_ID, ...Array.from(allPeers).filter(p => p !== MY_PEER_ID).sort((a, b) => Number(a) - Number(b))];
+    // Defensive bound on the N*N conn bitmap regardless of how allPeers was populated.
+    if (relevantPeers.length > MAX_PEERS_PER_GROUP + 1) {
+      relevantPeers = relevantPeers.slice(0, MAX_PEERS_PER_GROUP + 1);
+    }
     const defaultNetLen = myInfo.networkLength || 24;
 
     const peerInfosItems = [];
