@@ -42,11 +42,11 @@ npm run deploy
 
 如需自定义 Worker 名称、路由等，把 `wrangler.toml` 复制为 `wrangler.production.toml` 再修改，用 `npm run deploy:prod` 部署。改了 Worker 名称时，设置密钥的命令也要加上 `--config wrangler.production.toml`。
 
-### 检查与绑定域名
+### 绑定域名并检查
 
-访问 `https://<你的域名>/healthz`，返回 `ok` 即部署成功。提示 `ACCESS_TOKEN is missing or invalid` 说明密钥未设置或格式不对。
+默认的 `*.workers.dev` 域名已关闭，**部署后必须绑定自己的域名才能访问**：在 Worker 的“设置 → 域和路由”中添加自定义域（域名需已托管在同一个 Cloudflare 账号下）。之后重新部署不会影响它。
 
-默认的 `*.workers.dev` 域名在部分网络下无法访问，建议在 Worker 的“设置 → 域和路由”中绑定自己的域名（需已托管在同一个 Cloudflare 账号下）。
+绑定后访问 `https://<你的域名>/healthz`，返回 `ok` 即部署成功。提示 `ACCESS_TOKEN is missing or invalid` 说明密钥未设置或格式不对。
 
 ## 连接客户端
 
