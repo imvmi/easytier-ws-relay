@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Stats, toPrometheus } from '../src/worker/core/stats.js';
-import { isAuthorizedStatsRequest } from '../src/worker/core/config.js';
+import { isAuthorizedStatsRequest, isStatusPageRequest } from '../src/worker/core/config.js';
 
 const NOON = Date.UTC(2026, 0, 1, 12);
 const NEXT_DAY = Date.UTC(2026, 0, 2);
@@ -35,6 +35,39 @@ test('counters survive a restart on the same day only', async () => {
   assert.equal(nextDay.today.messages, 0);
 });
 
+test('hourly history covers 24 hours and survives restarts and midnight', async () => {
+  const HOUR = 3_600_000;
+  const stored = new Map();
+  const storage = { get: async (k) => stored.get(k), put: async (k, v) => { stored.set(k, structuredClone(v)); } };
+  const stats = new Stats(storage, NOON);
+  stats.samplePeers(3, NOON);
+  stats.samplePeers(1, NOON + 1);
+  stats.add('relayedBytes', 10, NOON + 2);
+  stats.add('relayedBytes', 5, NOON + HOUR);
+  await stats.save();
+
+  const nextDay = new Stats(storage, NEXT_DAY);
+  await nextDay.load(NEXT_DAY);
+  assert.equal(nextDay.today.relayedBytes, 0);
+  assert.equal(nextDay.today.hours, undefined);
+  const history = nextDay.history(NEXT_DAY + 1);
+  assert.equal(history.length, 24);
+  assert.equal(history.at(-1).start, NEXT_DAY);
+  assert.deepEqual(history.filter((h) => h.peakPeers || h.relayedBytes), [
+    { start: NOON, peakPeers: 3, relayedBytes: 10 },
+    { start: NOON + HOUR, peakPeers: 0, relayedBytes: 5 },
+  ]);
+  for (let i = 0; i < 30; i += 1) nextDay.samplePeers(1, NEXT_DAY + i * HOUR);
+  assert.equal(nextDay.hours.length, 24);
+});
+
+test('counters saved before hourly history existed still load', async () => {
+  const stats = new Stats({ get: async () => ({ day: '2026-01-01', messages: 7 }) }, NOON);
+  await stats.load(NOON);
+  assert.equal(stats.today.messages, 7);
+  assert.equal(stats.history(NOON).length, 24);
+});
+
 test('prometheus output', () => {
   const text = toPrometheus({ now: { onlinePeers: 2, relayBlocked: false }, today: { day: '2026-01-01', relayedBytes: 7 } });
   assert.match(text, /^easytier_relay_online_peers 2$/m);
@@ -56,4 +89,15 @@ test('stats need their own token', () => {
   assert.equal(isAuthorizedStatsRequest(request('short'), { STATS_TOKEN: 'short' }), false);
   const same = { ACCESS_TOKEN: 'access-token-123456', STATS_TOKEN: 'access-token-123456' };
   assert.equal(isAuthorizedStatsRequest(request(same.STATS_TOKEN), same), false);
+});
+
+test('the status page is off unless a valid stats token is set', () => {
+  const env = { ACCESS_TOKEN: 'access-token-123456', STATS_TOKEN: 'stats-token-1234567' };
+  const request = (path, method = 'GET') => new Request(`https://x${path}`, { method });
+  assert.equal(isStatusPageRequest(request('/status'), env), true);
+  assert.equal(isStatusPageRequest(request('/status?room=a'), env), true);
+  assert.equal(isStatusPageRequest(request('/status', 'POST'), env), false);
+  assert.equal(isStatusPageRequest(request('/'), env), false);
+  assert.equal(isStatusPageRequest(request('/status'), { ACCESS_TOKEN: env.ACCESS_TOKEN }), false);
+  assert.equal(isStatusPageRequest(request('/status'), { ...env, STATS_TOKEN: env.ACCESS_TOKEN }), false);
 });

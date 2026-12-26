@@ -1,4 +1,5 @@
 // Counters of one room for the current UTC day, the period of Cloudflare's free quota.
+// Peak peers and relayed bytes are also kept per hour, for the chart on the status page.
 // They only hold numbers: no network names, host names, addresses or keys.
 
 const KEY = 'stats';
@@ -9,6 +10,8 @@ const SAVE_DELAY_MS = 5_000;
 const MESSAGES_PER_REQUEST = 20;
 // Leave some room for control messages, which keep flowing after relaying stops.
 const RELAY_STOPS_AT = 0.9;
+const HOUR_MS = 3_600_000;
+const HISTORY_HOURS = 24;
 
 const dayOf = (now) => new Date(now).toISOString().slice(0, 10);
 
@@ -31,15 +34,42 @@ export class Stats {
   constructor(storage = null, now = Date.now()) {
     this.storage = storage;
     this.today = emptyDay(now);
+    this.hours = []; // oldest first, only hours in which something happened
     this.saveTimer = null;
   }
 
   add(name, amount = 1, now = Date.now()) {
     if (this.today.day !== dayOf(now)) this.today = emptyDay(now);
     this.today[name] += amount;
+    if (name === 'relayedBytes') this._hour(now).relayedBytes += amount;
     if (this.storage && !this.saveTimer) {
       this.saveTimer = setTimeout(() => this.save(), SAVE_DELAY_MS);
     }
+  }
+
+  _hour(now) {
+    const start = now - (now % HOUR_MS);
+    let current = this.hours.at(-1);
+    if (current?.start !== start) {
+      current = { start, peakPeers: 0, relayedBytes: 0 };
+      this.hours = [...this.hours, current].slice(-HISTORY_HOURS);
+    }
+    return current;
+  }
+
+  // Not saved by itself: callers have just counted the request that woke them.
+  samplePeers(count, now = Date.now()) {
+    const hour = this._hour(now);
+    hour.peakPeers = Math.max(hour.peakPeers, count);
+  }
+
+  // The last 24 hours including the current one, oldest first, with zeros where nothing happened.
+  history(now = Date.now()) {
+    const current = now - (now % HOUR_MS);
+    return Array.from({ length: HISTORY_HOURS }, (_, i) => {
+      const start = current - (HISTORY_HOURS - 1 - i) * HOUR_MS;
+      return this.hours.find((h) => h.start === start) || { start, peakPeers: 0, relayedBytes: 0 };
+    });
   }
 
   estimatedRequests(now = Date.now()) {
@@ -52,15 +82,16 @@ export class Stats {
   }
 
   async load(now = Date.now()) {
-    const saved = await this.storage.get(KEY);
-    if (saved?.day === dayOf(now)) this.today = { ...emptyDay(now), ...saved };
+    const { hours = [], ...saved } = (await this.storage.get(KEY)) || {};
+    this.hours = hours;
+    if (saved.day === dayOf(now)) this.today = { ...emptyDay(now), ...saved };
   }
 
   async save() {
     clearTimeout(this.saveTimer);
     this.saveTimer = null;
     try {
-      await this.storage.put(KEY, this.today);
+      await this.storage.put(KEY, { ...this.today, hours: this.hours });
     } catch (e) {
       console.error('saving stats failed:', e.message);
     }
