@@ -16,76 +16,70 @@
 - 支持消息加密与完整性保护
 - 模块化设计，便于扩展和维护
 
-## 开发环境搭建
+## 部署到 Cloudflare
 
-### 前置要求
+三种方式任选其一。默认配置可直接使用，无需填写任何变量或密码；如需调整，见[配置变量](#配置变量)。
 
-- Node.js (>= 16.0.0)
-- pnpm (推荐) 或 npm
-- Wrangler CLI (Cloudflare Workers 工具链)
+### 一键部署
 
-### 安装步骤
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/imvmi/easytier-ws-relay)
 
-1. 克隆项目仓库：
+按页面提示登录 Cloudflare 并连接 GitHub。Cloudflare 会把仓库复制到你的 GitHub 账号，并自动创建 Durable Object、构建和部署。完成后可[绑定自定义域名](#绑定自定义域名)。
+
+### 从 Git 仓库部署
+
+1. Fork 本仓库。
+2. 在 [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 导入 Git 仓库，选中你的 Fork。
+3. 项目名称填 `easytier-ws-relay-worker`（与 `wrangler.toml` 的 `name` 一致），构建命令留空，部署命令填 `npm run deploy`。
+4. 部署完成后可[绑定自定义域名](#绑定自定义域名)。之后向 Fork 推送代码会自动重新部署。
+
+### 命令行部署
+
+需要 Node.js 22.19 或更高版本。
+
 ```bash
-git clone <your-repo-url>
-cd easytier-ws-relay
+npm ci
+npx wrangler login
+npm run verify
+npm run deploy
 ```
 
-2. 安装依赖：
-```bash
-pnpm install
-# 或者使用 npm
-npm install
-```
+`verify` 只做打包和 Wrangler dry-run，不会部署。
 
-3. 安装 Wrangler CLI：
-```bash
-npm install -g wrangler
-```
+如需使用个人配置（账户 ID、路由、Worker 名称等），把 `wrangler.toml` 复制为 `wrangler.production.toml`（已被 Git 忽略），修改后用 `npm run deploy:prod` 部署。
 
-4. 登录 Cloudflare：
-```bash
-wrangler login
-```
+### 绑定自定义域名
+
+部署后会得到一个 `*.workers.dev` 地址。该域名在部分网络环境下可能无法访问，建议绑定自己的域名：在 Worker 的“设置 → 域和路由”中添加自定义域。域名需要已托管在同一个 Cloudflare 账号下。
+
+### 检查部署结果
+
+访问 `https://<你的域名>/healthz`，返回 `ok` 即部署成功。然后按[客户端连接说明](#客户端连接说明)配置 EasyTier。
+
+> 本服务没有访问密码，任何知道地址的人都可以用它中继自己的网络，并消耗你的 Cloudflare 额度。可以把 `WS_PATH` 改成不易猜到的路径来降低被他人使用的可能。
+
+## 配置变量
+
+所有变量都是可选的。在 Worker 的“设置 → 变量和机密”中以文本类型添加，之后重新部署会保留。
+
+| 变量 | 默认值 | 说明 |
+|------|--------|------|
+| `WS_PATH` | `ws` | WebSocket 路径 |
+| `EASYTIER_DISABLE_RELAY` | `0` | 设为 `1` 开启[纯 P2P 模式](#纯-p2p-模式) |
+| `EASYTIER_COMPRESS_RPC` | `1` | 设为 `0` 关闭 RPC 压缩（调试用） |
+| `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
+
+也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
 
 ## 本地开发
 
-### 启动开发服务器
-
 ```bash
-# 启动本地开发服务器
-pnpm run dev
-# 或者
-wrangler dev --ip 0.0.0.0
+npm ci
+npm run dev    # 监听所有网卡，局域网内的设备可以连接
+npm run start  # 只监听本机
 ```
 
-### 直接启动（不监听文件变化）
-
-```bash
-pnpm run start
-# 或者
-wrangler dev
-```
-
-## 部署到 Cloudflare
-
-### 部署命令
-
-```bash
-# 部署到 Cloudflare Workers
-wrangler deploy
-```
-
-### 配置说明
-
-项目使用 [wrangler.toml](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier-ws-relay/wrangler.toml#L0-L0) 文件进行配置，主要配置项包括：
-
-- [name](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier/src/cli/main.rs#L0-L0): Worker 名称
-- [main](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier/src/cli/main.rs#L0-L0): 入口文件路径
-- [compatibility_date](file:///Users/runner/work/easytier/easytier/easytier-v3/easytier/src/cli/main.rs#L0-L0): 兼容性日期
-- Durable Objects 配置
-- 环境变量配置
+本地开发时，变量写在 `wrangler.toml` 的 `[vars]` 或项目根目录的 `.dev.vars` 文件中。
 
 ## 项目结构
 
@@ -103,6 +97,7 @@ easytier-ws-relay/
 │   │   ├── core/           # Worker 核心功能
 │   │   │   ├── basic_handlers.js   # 基础处理器
 │   │   │   ├── compress.js         # 压缩功能
+│   │   │   ├── config.js           # 变量读取与默认值
 │   │   │   ├── constants.js        # 常量定义
 │   │   │   ├── crypto.js           # 加密功能
 │   │   │   ├── packet.js           # 数据包处理
@@ -113,6 +108,7 @@ easytier-ws-relay/
 │   │   └── relay_room.js           # 中继房间实现
 │   └── worker.js                   # Worker 入口文件
 ├── package.json            # 项目配置
+├── package-lock.json       # 依赖锁定文件
 ├── wrangler.toml           # Cloudflare Workers 配置
 └── README.md               # 项目说明
 ```
@@ -128,17 +124,11 @@ easytier-ws-relay/
 
 ## 纯 P2P 模式
 
-在 `wrangler.toml` 的 `[vars]` 中配置：
-- `EASYTIER_DISABLE_RELAY`: `"1"` 开启纯 P2P，默认 `"0"`
-- `EASYTIER_COMPRESS_RPC`: `"0"` 关闭 RPC 压缩（调试用），默认 `"1"`
-
-修改完配置后按正常方式运行 `wrangler dev` 或部署即可生效。
+把[变量](#配置变量) `EASYTIER_DISABLE_RELAY` 设为 `1`，服务端会通知客户端尽量不要经由它中继数据，只用它交换打洞信息。
 
 ## Durable Object 地区配置
 
-Durable Object 默认会根据请求来源自动选择最近的地区部署。如需指定地区，可在 `wrangler.toml` 的 `[vars]` 中配置：
-
-- `LOCATION_HINT`: Durable Object 的位置提示，可选值如下：
+[变量](#配置变量) `LOCATION_HINT` 是 Durable Object 的位置提示，只在房间首次创建时生效。可选值如下：
 
 | 参数 | 地区 |
 |------|------|
@@ -151,16 +141,15 @@ Durable Object 默认会根据请求来源自动选择最近的地区部署。�
 | `oc` | 大洋洲 |
 | `afr` | 非洲 |
 | `me` | 中东 |
+| `auto` | 不指定，由 Cloudflare 按首次请求的来源选择 |
 
 > 详细说明请参考 [Cloudflare 官方文档](https://developers.cloudflare.com/durable-objects/reference/data-location/#supported-locations-1)
-
-修改完配置后按正常方式运行 `wrangler dev` 或部署即可生效。
 
 ## 客户端连接说明
 
 部署后，EasyTier 客户端连接地址需要添加路径 `/ws`。
 
-默认情况下，WebSocket路径为`/ws`，该路径可以在`wrangler.toml`中通过`WS_PATH`变量进行自定义。
+默认情况下，WebSocket路径为`/ws`，该路径可以通过[变量](#配置变量)`WS_PATH`进行自定义。
 
 easytier中端口号使用0为使用协议默认端口，ws对应80，wss对应443。
 

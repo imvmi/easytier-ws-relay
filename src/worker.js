@@ -1,6 +1,7 @@
 // Cloudflare Worker entry for EasyTier WebSocket relay backed by Durable Object
 // Module syntax is required for Durable Objects.
 import { RelayRoom } from './worker/relay_room';
+import { getLocationHint, getWsPath } from './worker/core/config.js';
 
 export { RelayRoom };
 
@@ -13,14 +14,15 @@ export default {
       return new Response('ok', { status: 200 });
     }
 
-    const wsPath = '/' + env.WS_PATH || '/ws';
+    const wsPath = getWsPath(env);
     if (pathname === wsPath || pathname === wsPath + '/') {
       if (request.headers.get('Upgrade') !== 'websocket') {
         return new Response('Expected WebSocket upgrade', { status: 400 });
       }
 
       const roomId = searchParams.get('room') || 'default';
-      const options = env.LOCATION_HINT ? { locationHint: env.LOCATION_HINT } : {};
+      const locationHint = getLocationHint(env);
+      const options = locationHint ? { locationHint } : {};
       const roomStub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(roomId), options);
       return roomStub.fetch(request);
     }

@@ -1,13 +1,18 @@
 name = "easytier-ws-relay-worker"
 main = "src/worker.js"
 compatibility_date = "2024-11-01"
-compatibility_flags = ["nodejs_compat"]
+# nodejs_compat_populate_process_env: 让 EASYTIER_* 变量能通过 process.env 读取
+compatibility_flags = ["nodejs_compat", "nodejs_compat_populate_process_env"]
+# 部署时保留在 Cloudflare 控制台里添加的变量
+keep_vars = true
 
-[vars]
-WS_PATH = "ws"
-EASYTIER_DISABLE_RELAY = "0"
-EASYTIER_COMPRESS_RPC = "1"
-LOCATION_HINT = "apac"
+# 默认值写在代码里，变量请在控制台“设置 -> 变量和机密”中添加，可用变量见 README。
+# 写在这里的变量会在每次部署时覆盖控制台里的同名变量。
+# [vars]
+# WS_PATH = "ws"
+# EASYTIER_DISABLE_RELAY = "0"
+# EASYTIER_COMPRESS_RPC = "1"
+# LOCATION_HINT = "apac"
 
 [durable_objects]
 bindings = [

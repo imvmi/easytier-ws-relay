@@ -16,6 +16,7 @@ target/
 # Cloudflare Workers
 .wrangler/
 .cloudflare/
+wrangler.production.toml
 
 # IDE files
 .vscode/
