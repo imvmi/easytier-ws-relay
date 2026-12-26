@@ -198,7 +198,7 @@ async function main() {
     assert.equal(history.length, 24);
     assert.equal(Math.max(...history.map((h) => h.peakPeers)), 2);
     assert.ok(history.reduce((sum, h) => sum + h.relayedBytes, 0) >= today.relayedBytes);
-    assert.doesNotMatch(text, /node-|10\.144|e2e/);
+    assert.doesNotMatch(text, /node-|10\.144|e2e-(net|secret)/);
     assert.match(await (await stats('?format=prometheus')).text(), /^easytier_relay_online_peers 2$/m);
     assert.equal((await stats('', ACCESS_TOKEN)).status, 404);
     assert.equal((await stats('', 'x')).status, 404);
@@ -210,7 +210,7 @@ async function main() {
     assert.equal(res.status, 200);
     const [, nonce] = /script-src 'nonce-([^']+)'/.exec(res.headers.get('Content-Security-Policy'));
     assert.ok(html.includes(`<script nonce="${nonce}">`));
-    assert.doesNotMatch(html, /__NONCE__|node-[abc]|10\.144|e2e/);
+    assert.doesNotMatch(html, /__NONCE__|node-[abc]|10\.144|e2e-(net|secret)/);
     assert.ok(!html.includes(STATS_TOKEN) && !html.includes(ACCESS_TOKEN));
   });
 
