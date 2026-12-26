@@ -31,7 +31,7 @@
   "cloudflare": {
     "bindings": {
       "ACCESS_TOKEN": {
-        "description": "接入密钥，客户端地址为 `wss://域名:0/ws/<ACCESS_TOKEN>`。至少 16 位，只能包含字母、数字、`-` 和 `_`，可用 `openssl rand -hex 32` 生成。"
+        "description": "接入密钥，客户端地址为 `wss://域名/ws/<ACCESS_TOKEN>`。至少 16 位，只能包含字母、数字、`-` 和 `_`，可用 `openssl rand -hex 32` 生成。"
       }
     }
   }

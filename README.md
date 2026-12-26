@@ -53,13 +53,13 @@ npm run deploy
 在 EasyTier 中把节点地址设为：
 
 ```
-wss://<你的域名>:0/ws/<ACCESS_TOKEN>
+wss://<你的域名>/ws/<ACCESS_TOKEN>
 ```
 
-端口 `0` 表示使用协议默认端口。命令行示例：
+不用写端口，默认就是 443。命令行示例：
 
 ```bash
-easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网络密钥> -p "wss://<你的域名>:0/ws/<ACCESS_TOKEN>"
+easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网络密钥> -p "wss://<你的域名>/ws/<ACCESS_TOKEN>"
 ```
 
 每台设备使用相同的网络名和网络密钥，`-i` 填不同的虚拟 IP。
