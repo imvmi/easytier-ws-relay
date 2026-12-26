@@ -86,12 +86,24 @@ test('stats need their own token', () => {
   assert.equal(isAuthorizedStatsRequest(request(env.STATS_TOKEN, '/other'), env), false);
   assert.equal(isAuthorizedStatsRequest(request(env.STATS_TOKEN, '/stats', 'POST'), env), false);
   assert.equal(isAuthorizedStatsRequest(request(''), {}), false); // off by default
-  assert.equal(isAuthorizedStatsRequest(request('short'), { STATS_TOKEN: 'short' }), false);
-  const same = { ACCESS_TOKEN: 'access-token-123456', STATS_TOKEN: 'access-token-123456' };
-  assert.equal(isAuthorizedStatsRequest(request(same.STATS_TOKEN), same), false);
+  assert.equal(isAuthorizedStatsRequest(request('123456789'), { STATS_TOKEN: '123456789' }), false); // too short
 });
 
-test('the status page is off unless a valid stats token is set', () => {
+test('any stats token of 10+ characters works, percent-encoded if need be', () => {
+  const allowed = (authorization, token) => isAuthorizedStatsRequest(
+    new Request('https://x/stats', { headers: { Authorization: `Bearer ${authorization}` } }),
+    { ACCESS_TOKEN: 'access-token-123456', STATS_TOKEN: token },
+  );
+  for (const token of ['1234567890', 'access-token-123456', 'a b/c+d%20&"e', '我的监控密钥一二三四🔑']) {
+    assert.equal(allowed(encodeURIComponent(token), token), true, token);
+    assert.equal(allowed(encodeURIComponent(`${token}x`), token), false, token);
+  }
+  assert.equal(allowed('a b/c+d%20&"e', 'a b/c+d%20&"e'), true);
+  assert.equal(allowed('1234567890', ' 1234567890\n'), true);
+  assert.equal(allowed('', '          '), false);
+});
+
+test('the status page is off unless a stats token is set', () => {
   const env = { ACCESS_TOKEN: 'access-token-123456', STATS_TOKEN: 'stats-token-1234567' };
   const request = (path, method = 'GET') => new Request(`https://x${path}`, { method });
   assert.equal(isStatusPageRequest(request('/status'), env), true);
@@ -99,7 +111,7 @@ test('the status page is off unless a valid stats token is set', () => {
   assert.equal(isStatusPageRequest(request('/status', 'POST'), env), false);
   assert.equal(isStatusPageRequest(request('/'), env), false);
   assert.equal(isStatusPageRequest(request('/status'), { ACCESS_TOKEN: env.ACCESS_TOKEN }), false);
-  assert.equal(isStatusPageRequest(request('/status'), { ...env, STATS_TOKEN: env.ACCESS_TOKEN }), false);
+  assert.equal(isStatusPageRequest(request('/status'), { ...env, STATS_TOKEN: ' ' }), false);
 });
 
 test('only wrong tokens on the WebSocket path count as such', () => {

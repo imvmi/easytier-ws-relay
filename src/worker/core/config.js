@@ -24,28 +24,31 @@ export function isAuthorizedPath(pathname, env) {
   return safeEqual(pathname.replace(/\/$/, ''), WS_PREFIX + env.ACCESS_TOKEN);
 }
 
-// Off unless set, and it must differ from ACCESS_TOKEN: a monitoring system has no business holding
-// the key to the network.
-function hasValidStatsToken(env) {
-  const token = env.STATS_TOKEN || '';
-  return ACCESS_TOKEN_PATTERN.test(token) && token !== env.ACCESS_TOKEN;
-}
+// Only the length is checked: which characters it has, or whether it equals ACCESS_TOKEN, is up to
+// the owner. Whitespace around it is not part of it, since HTTP drops that from headers anyway.
+const MIN_STATS_TOKEN_LENGTH = 10;
+const getStatsToken = (env) => (env.STATS_TOKEN || '').trim();
+export const hasValidStatsToken = (env) => getStatsToken(env).length >= MIN_STATS_TOKEN_LENGTH;
 
 // True for a request to the WebSocket path that carries some other token than ACCESS_TOKEN.
 export function isRejectedToken(pathname, env) {
   return pathname.startsWith(WS_PREFIX) && !isAuthorizedPath(pathname, env);
 }
 
-// GET /stats with "Authorization: Bearer <STATS_TOKEN>".
+// GET /stats with "Authorization: Bearer <STATS_TOKEN>". Headers cannot carry every character, so
+// the token may also be percent-encoded, which is what the status page sends.
 export function isAuthorizedStatsRequest(request, env) {
   if (request.method !== 'GET' || new URL(request.url).pathname !== '/stats') return false;
   if (!hasValidStatsToken(env)) return false;
-  return safeEqual(request.headers.get('Authorization') || '', `Bearer ${env.STATS_TOKEN}`);
+  const authorization = request.headers.get('Authorization') || '';
+  const token = getStatsToken(env);
+  return [token, encodeURIComponent(token)].some((t) => safeEqual(authorization, `Bearer ${t}`));
 }
 
 // GET /status is an empty page that asks for STATS_TOKEN and then reads /stats with it.
+// Off unless STATS_TOKEN is set.
 export function isStatusPageRequest(request, env) {
-  return request.method === 'GET' && new URL(request.url).pathname === '/status' && hasValidStatsToken(env);
+  return request.method === 'GET' && new URL(request.url).pathname === '/status' && getStatsToken(env) !== '';
 }
 
 // NETWORK_SECRETS is a JSON object of the networks allowed in: name -> network-secret, or

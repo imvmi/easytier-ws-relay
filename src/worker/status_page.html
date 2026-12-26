@@ -133,7 +133,7 @@
     </label>
     <p class="error" id="login-error" role="alert" hidden></p>
     <button class="primary" id="enter">查看状态</button>
-    <p class="muted">不是接入密钥 ACCESS_TOKEN。密钥只保存在当前标签页，关闭后需要重新输入。</p>
+    <p class="muted">填写部署时设置的 STATS_TOKEN。密钥只保存在当前标签页，关闭后需要重新输入。</p>
   </form>
 </main>
 
@@ -418,7 +418,7 @@ async function load() {
   const asked = token;
   try {
     const response = await fetch(`/stats${room ? `?room=${encodeURIComponent(room)}` : ''}`, {
-      headers: { Authorization: `Bearer ${asked}` }, cache: 'no-store', signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: `Bearer ${encodeURIComponent(asked)}` }, cache: 'no-store', signal: AbortSignal.timeout(15_000),
     });
     if (token !== asked) return; // logged out meanwhile
     if (response.status === 404) {
@@ -468,8 +468,8 @@ $('room').textContent = room ? `房间 ${room}` : '';
 $('login').querySelector('form').addEventListener('submit', (e) => {
   e.preventDefault();
   const value = $('token').value.trim();
-  if (!/^[A-Za-z0-9_-]{16,}$/.test(value)) {
-    showLogin('密钥至少 16 位，只包含字母、数字、- 和 _。');
+  if (value.length < 10) {
+    showLogin('密钥至少 10 位。');
     return;
   }
   token = value;
