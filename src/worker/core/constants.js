@@ -7,7 +7,6 @@ export const HEADER_SIZE = 16;
 // single-threaded isolate; one client must not be able to OOM or block the whole room).
 // Overridable via env (process.env is populated from Workers vars).
 export const MAX_MESSAGE_BYTES = Number(process.env.EASYTIER_MAX_MESSAGE_BYTES || 1024 * 1024);        // inbound WS frame cap (1 MiB)
-export const MAX_DECOMPRESSED_BYTES = Number(process.env.EASYTIER_MAX_RPC_BYTES || 4 * 1024 * 1024);   // gunzip output cap (4 MiB)
 export const MAX_PEERS_PER_GROUP = Number(process.env.EASYTIER_MAX_PEERS_PER_GROUP || 1024);           // route-table size cap per network
 
 export const PacketType = {
@@ -40,6 +39,23 @@ export const HANDSHAKE_TIMEOUT_MS = Number(process.env.EASYTIER_HANDSHAKE_TIMEOU
 export const PING_IDLE_MS = Number(process.env.EASYTIER_PING_IDLE_MS || 30_000);                 // silent this long -> server pings
 export const PEER_IDLE_TIMEOUT_MS = Number(process.env.EASYTIER_PEER_IDLE_TIMEOUT_MS || 60_000); // still silent -> drop
 
-// Routes reported on behalf of a peer that is not connected here expire after this long without
-// a refresh. Official clients re-announce at least hourly.
+// Infos of peers that are not connected here expire after this long without a refresh (official
+// clients re-announce at least hourly), or soon after no connected peer leads to them any more.
 export const ROUTE_INFO_TTL_MS = 3_660_000;
+export const ROUTE_INFO_UNREACHABLE_MS = 60_000;
+
+// Admission limits per room; 0 turns a limit off. Data relayed between peers is not rate limited.
+const limit = (value, fallback) => {
+  const n = Number(value === undefined || value === '' ? fallback : value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
+export const MAX_CONNS_PER_IP = limit(process.env.EASYTIER_MAX_CONNS_PER_IP, 32);
+export const MAX_ONLINE_PEERS = limit(process.env.EASYTIER_MAX_ONLINE_PEERS, 128); // per network
+export const MAX_CONTROL_MSGS_PER_SEC = limit(process.env.EASYTIER_MAX_CONTROL_MSGS_PER_SEC, 50); // per connection
+
+// Refuse to relay anything but the control messages that peers need to connect directly.
+export const BLOCK_RELAY_DATA = process.env.EASYTIER_BLOCK_RELAY_DATA === '1';
+const RELAYED_CONTROL_TYPES = new Set([PacketType.Ping, PacketType.Pong, PacketType.RpcReq, PacketType.RpcResp]);
+export const mayRelay = (packetType, blockData = BLOCK_RELAY_DATA) => !blockData || RELAYED_CONTROL_TYPES.has(packetType);
+
+export const MAX_FORWARD_COUNTER = 7; // same hop limit as official nodes

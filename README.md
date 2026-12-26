@@ -76,7 +76,10 @@ npm run deploy
 | `NETWORK_SECRETS` | 无 | [允许接入的网络](#限制可接入的网络)，建议设置，使用 Secret 类型 |
 | `WS_PATH` | `ws` | WebSocket 路径，完整路径为 `/<WS_PATH>/<ACCESS_TOKEN>` |
 | `EASYTIER_DISABLE_RELAY` | `0` | 设为 `1` 开启[纯 P2P 模式](#纯-p2p-模式) |
-| `EASYTIER_COMPRESS_RPC` | `1` | 设为 `0` 关闭 RPC 压缩（调试用） |
+| `EASYTIER_BLOCK_RELAY_DATA` | `0` | 设为 `1` [禁止中继数据](#纯-p2p-模式) |
+| `EASYTIER_MAX_CONNS_PER_IP` | `32` | 每个房间内单个 IP 的连接数上限，超出返回 429。`0` 为不限 |
+| `EASYTIER_MAX_ONLINE_PEERS` | `128` | 每个网络同时在线的节点数上限。`0` 为不限 |
+| `EASYTIER_MAX_CONTROL_MSGS_PER_SEC` | `50` | 单个连接每秒发给服务端的控制消息数，允许 10 秒的突发量，超出则断开。不限制中继数据。`0` 为不限 |
 | `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
 
 可选变量也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
@@ -128,8 +131,8 @@ easytier-ws-relay/
 │   ├── worker/             # Worker 实现
 │   │   ├── core/           # Worker 核心功能
 │   │   │   ├── basic_handlers.js   # 基础处理器
-│   │   │   ├── compress.js         # 压缩功能
 │   │   │   ├── config.js           # 变量读取与默认值
+│   │   │   ├── conn_bitmap.js      # 节点连接关系编解码
 │   │   │   ├── constants.js        # 常量定义
 │   │   │   ├── crypto.js           # 加密功能
 │   │   │   ├── info_store.js       # 路由信息持久化（休眠后恢复）
@@ -137,6 +140,8 @@ easytier-ws-relay/
 │   │   │   ├── peer_manager.js     # 对等节点管理
 │   │   │   ├── protos.js           # Protobuf 相关功能
 │   │   │   ├── protos_generated.js # Protobuf 生成的代码
+│   │   │   ├── rate_limit.js       # 控制消息限速
+│   │   │   ├── route_info.js       # 路由信息编解码（保留未知字段）
 │   │   │   ├── rpc_handler.js      # RPC 处理器
 │   │   │   ├── rpc_merger.js       # RPC 分片重组
 │   │   │   └── socket_meta.js      # 连接元数据（休眠后恢复）
@@ -161,7 +166,9 @@ easytier-ws-relay/
 
 ## 纯 P2P 模式
 
-把[变量](#配置变量) `EASYTIER_DISABLE_RELAY` 设为 `1`，服务端会通知客户端尽量不要经由它中继数据，只用它交换打洞信息。
+把[变量](#配置变量) `EASYTIER_DISABLE_RELAY` 设为 `1`，服务端会通知客户端尽量不要经由它中继数据，只用它交换打洞信息。这只是提示，打洞失败时客户端仍可能经由它中继。
+
+要彻底禁止，把 `EASYTIER_BLOCK_RELAY_DATA` 设为 `1`：服务端会丢弃所有中继数据，只转发节点之间的控制消息。**此时无法直连的节点之间将不能通信。**
 
 ## Durable Object 地区配置
 

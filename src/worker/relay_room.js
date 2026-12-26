@@ -3,6 +3,7 @@ import { createHeader, parseHeader } from './core/packet.js';
 import {
   PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES,
   HANDSHAKE_TIMEOUT_MS, PING_IDLE_MS, PEER_IDLE_TIMEOUT_MS,
+  MAX_CONNS_PER_IP, mayRelay,
 } from './core/constants.js';
 import { loadProtos } from './core/protos.js';
 import { handleHandshake, handlePing, handleForwarding } from './core/basic_handlers.js';
@@ -12,6 +13,7 @@ import { randomU64String } from './core/crypto.js';
 import { isAuthorizedPath } from './core/config.js';
 import { releaseSocket, saveSocketMeta } from './core/socket_meta.js';
 import { InfoStore } from './core/info_store.js';
+import { allowControlMessage } from './core/rate_limit.js';
 import { purgeStalePieces } from './core/rpc_merger.js';
 
 const WS_OPEN = 1;
@@ -39,17 +41,25 @@ export class RelayRoom {
       return new Response('Expected websocket', { status: 400 });
     }
 
+    // Set by Cloudflare and not forgeable by the client; absent in some local setups.
+    const clientIp = request.headers.get('CF-Connecting-IP') || '';
+    if (MAX_CONNS_PER_IP > 0 && clientIp
+      && this._openSockets().filter((ws) => ws.clientIp === clientIp).length >= MAX_CONNS_PER_IP) {
+      console.warn(`refusing connection: ${MAX_CONNS_PER_IP} already open from the same address`);
+      return new Response('Too many connections', { status: 429, headers: { 'Retry-After': '60' } });
+    }
+
     const pair = new WebSocketPair();
     const server = pair[1];
     const client = pair[0];
-    await this.handleSession(server);
+    await this.handleSession(server, clientIp);
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async handleSession(webSocket) {
+  async handleSession(webSocket, clientIp) {
     this.state.acceptWebSocket(webSocket);
-    this._initSocket(webSocket);
+    this._initSocket(webSocket, { clientIp });
     saveSocketMeta(webSocket);
     await this._scheduleSweep();
   }
@@ -97,7 +107,7 @@ export class RelayRoom {
       }
     }
     for (const groupKey of groups) {
-      if (this.peerManager.expireReportedInfos(groupKey)) {
+      if (this.peerManager.expireInfos(groupKey)) {
         this.peerManager.broadcastRouteUpdate(this.types, groupKey);
       }
     }
@@ -133,6 +143,8 @@ export class RelayRoom {
         console.warn(`[ws] drop oversized message len=${buffer.length} max=${MAX_MESSAGE_BYTES}`);
         return;
       }
+      // Frames already in flight when the room closed this socket.
+      if (ws.readyState !== WS_OPEN) return;
       ws.lastSeen = Date.now();
       if (ws.lastSeen - ws.metaSavedAt > 1000) saveSocketMeta(ws);
       const header = parseHeader(buffer);
@@ -143,68 +155,51 @@ export class RelayRoom {
       console.log(`[ws] header from=${header.fromPeerId} to=${header.toPeerId} type=${header.packetType} len=${header.len}`);
       const payload = buffer.subarray(HEADER_SIZE);
 
-      // Security gate: only a HandShake may arrive before a peer identity exists.
-      // For every other packet the sender must have completed a handshake, and the
-      // frame's source id must equal this socket's authenticated peer id. This blocks
-      // source spoofing, impersonating the server (MY_PEER_ID), and pre-handshake
-      // RPC/forwarding (topology read + route injection) from an un-authenticated socket.
-      if (header.packetType !== PacketType.HandShake) {
-        if (!ws.peerId) {
-          console.warn(`[ws] drop packet type=${header.packetType} before handshake`);
-          return;
-        }
-        if (header.fromPeerId !== ws.peerId || header.fromPeerId === MY_PEER_ID) {
-          console.warn(`[ws] drop spoofed packet: from=${header.fromPeerId} authenticated=${ws.peerId}`);
-          return;
-        }
+      const isForServer = header.toPeerId === MY_PEER_ID
+        || header.packetType === PacketType.HandShake || header.packetType === PacketType.Ping;
+      if (ws.peerId && !isForServer) {
+        this._relay(ws, header, buffer);
+        return;
       }
 
-      switch (header.packetType) {
-        case PacketType.HandShake:
-          handleHandshake(ws, header, payload, this.types, this.peerManager);
-          break;
-        case PacketType.Ping:
-          handlePing(ws, header, payload);
-          break;
-        case PacketType.RpcReq:
-          if (header.toPeerId !== PacketType.Invalid && header.toPeerId !== undefined && header.toPeerId !== null && header.toPeerId !== 0 && header.toPeerId !== PacketType.Invalid && header.toPeerId !== undefined && header.toPeerId !== null && header.toPeerId !== 0 && header.toPeerId !== PacketType.Invalid) {
-            // fallthrough handled below; guard keeps eslint quiet
-          }
-          if (header.toPeerId === PacketType.Invalid /* never true */) {
-            // no-op
-          }
-          if (header.toPeerId === undefined || header.toPeerId === null) {
-            handleRpcReq(ws, header, payload, this.types, this.peerManager);
-            break;
-          }
-          if (header.toPeerId === MY_PEER_ID) {
-            handleRpcReq(ws, header, payload, this.types, this.peerManager);
-            break;
-          }
-          handleForwarding(ws, header, buffer, this.types, this.peerManager);
-          break;
-        case PacketType.RpcResp:
-          if (header.toPeerId === undefined || header.toPeerId === null || header.toPeerId === MY_PEER_ID) {
-            handleRpcResp(ws, header, payload, this.types, this.peerManager);
-            break;
-          }
-          // If toPeerId is not MY_PEER_ID, forward to the target peer
-          if (header.packetType !== PacketType.Data) {
-            console.log(`[ws] -> forward RpcResp type=${header.packetType} from=${header.fromPeerId} to=${header.toPeerId} len=${payload.length}`);
-          }
-          handleForwarding(ws, header, buffer, this.types, this.peerManager);
-          break;
-        case PacketType.Data:
-        default:
-          if (header.packetType !== PacketType.Data) {
-            console.log(`[ws] -> forward type=${header.packetType} len=${payload.length}`);
-          }
-          handleForwarding(ws, header, buffer, this.types, this.peerManager);
+      // Unlike relaying, these cost the room real work, so they draw on the sender's budget.
+      if (!allowControlMessage(ws)) {
+        console.warn(`[ws] closing ${ws.peerId || 'unidentified socket'}: too many control messages`);
+        this._drop(ws);
+        ws.close(1008, 'rate limited');
+        return;
+      }
+      if (header.packetType === PacketType.HandShake) {
+        handleHandshake(ws, header, payload, this.types, this.peerManager);
+        return;
+      }
+      // Only the authenticated peer itself may talk to the server.
+      if (!ws.peerId || header.fromPeerId !== ws.peerId) {
+        console.warn(`[ws] drop packet type=${header.packetType} from=${header.fromPeerId} authenticated=${ws.peerId}`);
+        return;
+      }
+      if (header.packetType === PacketType.Ping) {
+        handlePing(ws, header, payload);
+      } else if (header.toPeerId === MY_PEER_ID && header.packetType === PacketType.RpcReq) {
+        handleRpcReq(ws, header, payload, this.types, this.peerManager);
+      } else if (header.toPeerId === MY_PEER_ID && header.packetType === PacketType.RpcResp) {
+        handleRpcResp(ws, header, payload, this.types, this.peerManager);
       }
     } catch (e) {
       console.error('relay_room message handling error:', e);
       try { ws.close(1011, 'internal error'); } catch (_) { }
     }
+  }
+
+  // Pass a packet on to another peer, or drop it.
+  _relay(ws, header, buffer) {
+    const { fromPeerId, packetType } = header;
+    // The source must be the authenticated peer, or a peer without a connection of its own that
+    // is reached through this one. That blocks spoofing connected peers and impersonating the server.
+    if (fromPeerId === MY_PEER_ID) return;
+    if (fromPeerId !== ws.peerId && !this.peerManager.isBehind(ws.groupKey, fromPeerId, ws.peerId)) return;
+    if (!mayRelay(packetType)) return;
+    handleForwarding(ws, header, buffer, this.types, this.peerManager);
   }
 
   async webSocketClose(ws) {
@@ -217,6 +212,7 @@ export class RelayRoom {
 
   _initSocket(ws, meta = {}) {
     ws.peerId = meta.peerId || null;
+    ws.clientIp = meta.clientIp || '';
     ws.groupKey = meta.groupKey || null;
     ws.domainName = meta.domainName || null;
     ws.connectedAt = meta.connectedAt || Date.now();
