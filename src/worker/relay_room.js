@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer';
 import { parseHeader } from './core/packet.js';
-import { PacketType, HEADER_SIZE, MY_PEER_ID } from './core/constants.js';
+import { PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES } from './core/constants.js';
 import { loadProtos } from './core/protos.js';
 import { handleHandshake, handlePing, handleForwarding } from './core/basic_handlers.js';
 import { handleRpcReq, handleRpcResp } from './core/rpc_handler.js';
@@ -56,6 +56,11 @@ export class RelayRoom {
         return;
       }
       console.log(`[ws] recv len=${buffer.length}`);
+      // Bound per-frame memory before any parsing/decompression.
+      if (buffer.length > MAX_MESSAGE_BYTES) {
+        console.warn(`[ws] drop oversized message len=${buffer.length} max=${MAX_MESSAGE_BYTES}`);
+        return;
+      }
       ws.lastSeen = Date.now();
       const header = parseHeader(buffer);
       if (!header) {
