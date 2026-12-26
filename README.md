@@ -18,20 +18,27 @@
 
 ## 部署到 Cloudflare
 
-三种方式任选其一。默认配置可直接使用，无需填写任何变量或密码；如需调整，见[配置变量](#配置变量)。
+三种方式任选其一，都需要设置接入密钥 `ACCESS_TOKEN`（Secret）：至少 16 位，只能包含字母、数字、`-` 和 `_`。可以这样生成：
+
+```bash
+openssl rand -hex 32
+```
+
+只有知道密钥的客户端才能接入。未设置或不符合要求时，服务拒绝所有连接。其他可选项见[配置变量](#配置变量)。
 
 ### 一键部署
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/imvmi/easytier-ws-relay)
 
-按页面提示登录 Cloudflare 并连接 GitHub。Cloudflare 会把仓库复制到你的 GitHub 账号，并自动创建 Durable Object、构建和部署。完成后可[绑定自定义域名](#绑定自定义域名)。
+按页面提示登录 Cloudflare 并连接 GitHub，填写 `ACCESS_TOKEN`（Secret）。Cloudflare 会把仓库复制到你的 GitHub 账号，并自动创建 Durable Object、构建和部署。完成后可[绑定自定义域名](#绑定自定义域名)。
 
 ### 从 Git 仓库部署
 
 1. Fork 本仓库。
 2. 在 [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 导入 Git 仓库，选中你的 Fork。
 3. 项目名称填 `easytier-ws-relay-worker`（与 `wrangler.toml` 的 `name` 一致），构建命令留空，部署命令填 `npm run deploy`。
-4. 部署完成后可[绑定自定义域名](#绑定自定义域名)。之后向 Fork 推送代码会自动重新部署。
+4. 部署完成后，在 Worker 的“设置 → 变量和机密”添加 Secret `ACCESS_TOKEN`。
+5. 可[绑定自定义域名](#绑定自定义域名)。之后向 Fork 推送代码会自动重新部署。
 
 ### 命令行部署
 
@@ -40,13 +47,14 @@
 ```bash
 npm ci
 npx wrangler login
+npx wrangler secret put ACCESS_TOKEN
 npm run verify
 npm run deploy
 ```
 
 `verify` 只做打包和 Wrangler dry-run，不会部署。
 
-如需使用个人配置（账户 ID、路由、Worker 名称等），把 `wrangler.toml` 复制为 `wrangler.production.toml`（已被 Git 忽略），修改后用 `npm run deploy:prod` 部署。
+如需使用个人配置（账户 ID、路由、Worker 名称等），把 `wrangler.toml` 复制为 `wrangler.production.toml`（已被 Git 忽略），修改后用 `npm run deploy:prod` 部署。如果改了 Worker 名称，设置密钥时也要带上 `--config wrangler.production.toml`。
 
 ### 绑定自定义域名
 
@@ -54,32 +62,34 @@ npm run deploy
 
 ### 检查部署结果
 
-访问 `https://<你的域名>/healthz`，返回 `ok` 即部署成功。然后按[客户端连接说明](#客户端连接说明)配置 EasyTier。
+访问 `https://<你的域名>/healthz`，返回 `ok` 即部署成功；提示 `ACCESS_TOKEN is missing or invalid` 则需要先设置接入密钥。然后按[客户端连接说明](#客户端连接说明)配置 EasyTier。
 
-> 本服务没有访问密码，任何知道地址的人都可以用它中继自己的网络，并消耗你的 Cloudflare 额度。可以把 `WS_PATH` 改成不易猜到的路径来降低被他人使用的可能。
+> 带密钥的客户端地址等同于密码，不要公开或提交到仓库。泄露后更换 `ACCESS_TOKEN`，并更新所有客户端。同时请为 EasyTier 网络设置强 `network-secret`，它是进入内部网络的凭据。
 
 ## 配置变量
 
-所有变量都是可选的。在 Worker 的“设置 → 变量和机密”中以文本类型添加，之后重新部署会保留。
+除 `ACCESS_TOKEN` 外都是可选的。在 Worker 的“设置 → 变量和机密”中添加，之后重新部署会保留。`ACCESS_TOKEN` 用 Secret 类型，其余用文本类型。
 
 | 变量 | 默认值 | 说明 |
 |------|--------|------|
-| `WS_PATH` | `ws` | WebSocket 路径 |
+| `ACCESS_TOKEN` | 无，必填 | 接入密钥 |
+| `WS_PATH` | `ws` | WebSocket 路径，完整路径为 `/<WS_PATH>/<ACCESS_TOKEN>` |
 | `EASYTIER_DISABLE_RELAY` | `0` | 设为 `1` 开启[纯 P2P 模式](#纯-p2p-模式) |
 | `EASYTIER_COMPRESS_RPC` | `1` | 设为 `0` 关闭 RPC 压缩（调试用） |
 | `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
 
-也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
+可选变量也可以写在 `wrangler.toml` 的 `[vars]` 中，但每次部署都会覆盖控制台里的同名变量。
 
 ## 本地开发
 
 ```bash
 npm ci
+cp .dev.vars.example .dev.vars  # 然后填写 ACCESS_TOKEN
 npm run dev    # 监听所有网卡，局域网内的设备可以连接
 npm run start  # 只监听本机
 ```
 
-本地开发时，变量写在 `wrangler.toml` 的 `[vars]` 或项目根目录的 `.dev.vars` 文件中。
+本地开发时，变量写在项目根目录的 `.dev.vars` 文件中（已被 Git 忽略）。
 
 ## 项目结构
 
@@ -147,19 +157,19 @@ easytier-ws-relay/
 
 ## 客户端连接说明
 
-部署后，EasyTier 客户端连接地址需要添加路径 `/ws`。
+部署后，EasyTier 客户端连接地址需要添加路径 `/ws/<ACCESS_TOKEN>`。
 
-默认情况下，WebSocket路径为`/ws`，该路径可以通过[变量](#配置变量)`WS_PATH`进行自定义。
+其中 `ws` 可以通过[变量](#配置变量)`WS_PATH`进行自定义。
 
 easytier中端口号使用0为使用协议默认端口，ws对应80，wss对应443。
 
 开发模式:
 ```
-ws://your-network-ip:0/ws
+ws://your-network-ip:8787/ws/<ACCESS_TOKEN>
 ```
 部署后:
 ```
-wss://your-deployment.workers.dev:0/ws
+wss://your-deployment.workers.dev:0/ws/<ACCESS_TOKEN>
 ```
 
 ## 贡献

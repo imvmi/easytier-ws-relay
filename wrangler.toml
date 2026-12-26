@@ -8,6 +8,7 @@ keep_vars = true
 
 # 默认值写在代码里，变量请在控制台“设置 -> 变量和机密”中添加，可用变量见 README。
 # 写在这里的变量会在每次部署时覆盖控制台里的同名变量。
+# 接入密钥 ACCESS_TOKEN 必须以 Secret 设置，不要写在这里。
 # [vars]
 # WS_PATH = "ws"
 # EASYTIER_DISABLE_RELAY = "0"
