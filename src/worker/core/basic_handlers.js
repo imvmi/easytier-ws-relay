@@ -1,4 +1,4 @@
-import { MAGIC, VERSION, MY_PEER_ID, PacketType } from './constants.js';
+import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS } from './constants.js';
 import { createHeader } from './packet.js';
 import { getPeerManager } from './peer_manager.js';
 import { wrapPacket, randomU64String } from './crypto.js';
@@ -56,15 +56,25 @@ export function handleHandshake(ws, header, payload, types) {
     };
 
     const pm = getPeerManager();
-    // Anti-hijack: refuse to take over a peer id that is already held by a live socket
-    // in the same network. Otherwise a second client could seize another peer's id and
-    // intercept unicast traffic addressed to it. A stale (closing/closed) socket may be
-    // replaced so legitimate reconnects still work.
+    // Anti-hijack: refuse to take over a peer id that is already held by another peer, so a
+    // second client can't seize someone's id and intercept their unicast traffic. But a client
+    // that drops without a close handshake leaves a socket that stays "open" on the server for
+    // ~50s, which would otherwise lock the real peer out of reconnecting that whole time. So we
+    // only reject while the existing socket is demonstrably alive — i.e. it has sent us
+    // something within the keepalive window (a live peer sends keepalive/traffic well inside
+    // it). If it has been silent past the window, treat it as gone and let the reconnect take
+    // over. A closing/closed socket is always replaceable.
     const existingWs = pm.getPeerWs(req.myPeerId, groupKey);
     if (existingWs && existingWs !== ws && existingWs.readyState === WS_OPEN) {
-      console.error(`Rejecting handshake: peer id ${req.myPeerId} already active in network "${clientNetworkName}"`);
-      ws.close();
-      return;
+      const idleMs = Date.now() - (existingWs.lastSeen || 0);
+      if (idleMs <= PEER_TAKEOVER_STALE_MS) {
+        console.error(`Rejecting handshake: peer id ${req.myPeerId} already active in network "${clientNetworkName}" (idle ${idleMs}ms)`);
+        ws.close();
+        return;
+      }
+      console.warn(`Replacing stale socket for peer id ${req.myPeerId} in network "${clientNetworkName}" (idle ${idleMs}ms)`);
+      try { existingWs.close(1000, 'stale, replaced by reconnect'); } catch (_) { }
+      pm.removePeer(existingWs);
     }
 
     ws.groupKey = groupKey;
