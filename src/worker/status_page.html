@@ -1,0 +1,442 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>EasyTier 中继状态</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cg stroke='%23257de0' stroke-width='3'%3E%3Cpath d='M16 9 7 24M16 9l9 15M7 24h18'/%3E%3C/g%3E%3Cg fill='%23257de0'%3E%3Ccircle cx='16' cy='8' r='5'/%3E%3Ccircle cx='7' cy='24' r='5'/%3E%3Ccircle cx='25' cy='24' r='5'/%3E%3C/g%3E%3C/svg%3E">
+<style nonce="__NONCE__">
+  :root {
+    color-scheme: light;
+    --page: #f9f9f9; --surface: #fff; --ink: #191919; --ink-2: #666; --line: #e7e7e7; --axis: #c2c2c2;
+    --accent: #257de0; --accent-hover: #2370cd; --track: #cce3fd;
+    --good: #0aac23; --warn: #fbb315; --bad: #dc3c3d;
+  }
+  :root[data-theme="dark"] {
+    color-scheme: dark;
+    --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030; --axis: #474747;
+    --accent: #338ced; --accent-hover: #257de0; --track: #0e3d7e;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--page); color: var(--ink);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  h1, h2, p, dl, dd { margin: 0; }
+  button, input { font: inherit; color: inherit; }
+  button {
+    min-height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--surface); cursor: pointer; white-space: nowrap;
+  }
+  button:hover { border-color: var(--axis); }
+  button:disabled { opacity: .6; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .primary { background: var(--accent-hover); border-color: var(--accent-hover); color: #fff; }
+  .muted { color: var(--ink-2); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; }
+
+  #login { min-height: 100vh; display: grid; place-items: center; padding: 16px; }
+  #login form { width: min(380px, 100%); display: grid; gap: 14px; padding: 24px; }
+  #login h1 { font-size: 20px; }
+  #login label { display: grid; gap: 6px; font-weight: 600; }
+  #login input {
+    width: 100%; min-height: 40px; padding: 0 12px; font-weight: 400; background: var(--page);
+    border: 1px solid var(--axis); border-radius: 8px;
+  }
+  #login-error { color: var(--bad); }
+
+  #app { max-width: 1240px; margin: 0 auto; padding: 0 24px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 16px 0; }
+  header h1 { font-size: 20px; margin-right: auto; }
+  header h1 small { font-size: 13px; font-weight: 400; color: var(--ink-2); margin-left: 8px; overflow-wrap: anywhere; }
+  .notice {
+    display: flex; gap: 10px; align-items: center; margin-bottom: 14px; padding: 10px 14px;
+    background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+  }
+  .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--good); }
+  .dot.warn { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+  #data { display: grid; gap: 14px; transition: opacity .15s; }
+  #data.stale { opacity: .55; }
+  .tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; }
+  .tile b { display: block; font-size: 28px; line-height: 1.25; font-weight: 600; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; align-items: start; }
+  h2 { font-size: 15px; font-weight: 600; }
+  h2 + .muted { font-size: 13px; }
+  .chart { position: relative; margin-top: 10px; }
+  .chart svg { display: block; width: 100%; height: 190px; border-radius: 4px; }
+  .chart text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .chart .grid { stroke: var(--line); }
+  .chart .base { stroke: var(--axis); }
+  .chart .bar { fill: var(--accent); }
+  .chart .bar.on { fill: var(--accent-hover); }
+  .chart .hover { fill: var(--line); opacity: .5; }
+  .tip {
+    position: absolute; top: 0; padding: 6px 10px; pointer-events: none; white-space: nowrap; font-size: 12px;
+    background: var(--surface); border: 1px solid var(--axis); border-radius: 8px;
+  }
+  .tip b { display: block; font-size: 14px; }
+  dl { margin-top: 8px; }
+  dl div { display: flex; justify-content: space-between; gap: 16px; padding: 6px 0; border-top: 1px solid var(--line); }
+  dl div:first-child { border-top: 0; }
+  dt { color: var(--ink-2); }
+  dd { text-align: right; font-variant-numeric: tabular-nums; }
+  .meter { position: relative; height: 10px; margin: 14px 0 4px; border-radius: 5px; background: var(--track); }
+  .meter i { display: block; height: 100%; min-width: 4px; border-radius: 5px; background: var(--accent); }
+  .meter i.warn { background: var(--warn); }
+  .meter i.bad { background: var(--bad); }
+  .meter::after { content: ""; position: absolute; left: 90%; top: -4px; bottom: -4px; border-left: 2px solid var(--ink-2); }
+  summary { cursor: pointer; }
+  .table { overflow-x: auto; margin-top: 10px; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 6px 8px; text-align: right; border-top: 1px solid var(--line); }
+  th { color: var(--ink-2); font-weight: 400; }
+  th:first-child, td:first-child { text-align: left; }
+
+  @media (max-width: 960px) {
+    .tiles { grid-template-columns: repeat(6, 1fr); }
+    .tile { grid-column: span 2; }
+    .tile:nth-child(n+4) { grid-column: span 3; }
+    .two, .three { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 560px) {
+    #app { padding: 0 14px 28px; }
+    header h1 { width: 100%; }
+    header button { min-height: 40px; }
+    #updated { width: 100%; }
+    header button { flex: 1; }
+    .tiles, .two, .three, #data { gap: 10px; }
+    .tile { padding: 12px; }
+    .tile b { font-size: 22px; }
+  }
+</style>
+</head>
+<body>
+<main id="login" hidden>
+  <!-- The input has no name, so its value cannot end up in a URL. -->
+  <form class="card">
+    <h1>EasyTier 中继状态</h1>
+    <label>监控密钥
+      <input id="token" type="password" autocomplete="current-password" placeholder="STATS_TOKEN" required>
+    </label>
+    <p id="login-error" role="alert" hidden></p>
+    <button class="primary" id="enter">查看状态</button>
+    <p class="muted">不是接入密钥 ACCESS_TOKEN。密钥只保存在当前标签页，关闭后需要重新输入。</p>
+  </form>
+</main>
+
+<main id="app" hidden>
+  <header>
+    <h1>中继状态<small id="room"></small></h1>
+    <span class="muted" id="updated"></span>
+    <button id="refresh">刷新</button>
+    <button id="theme"></button>
+    <button id="logout">退出</button>
+  </header>
+  <div class="notice" id="notice" role="status"><span class="dot" id="notice-dot"></span><span id="notice-text"></span></div>
+  <div id="data">
+    <section class="tiles" id="tiles" aria-label="概览"></section>
+    <section class="two">
+      <div class="card"><h2>在线节点</h2><p class="muted">近 24 小时，每小时峰值</p><div class="chart" id="chart-peers"></div></div>
+      <div class="card"><h2>中继流量</h2><p class="muted">近 24 小时，每小时合计</p><div class="chart" id="chart-bytes"></div></div>
+    </section>
+    <section class="three">
+      <div class="card">
+        <h2>今日额度</h2>
+        <div class="meter" id="meter" role="img"><i id="meter-fill"></i></div>
+        <dl id="quota"></dl>
+      </div>
+      <div class="card"><h2>今日拦截</h2><dl id="rejected"></dl></div>
+      <div class="card"><h2>中继与限制</h2><dl id="config"></dl></div>
+    </section>
+    <details class="card">
+      <summary>每小时数据</summary>
+      <div class="table"><table>
+        <thead><tr><th>时间</th><th>在线节点峰值</th><th>中继流量</th></tr></thead>
+        <tbody id="hours"></tbody>
+      </table></div>
+    </details>
+  </div>
+</main>
+
+<script nonce="__NONCE__">
+'use strict';
+const REFRESH_MS = 60_000; // every refresh counts towards the daily quota
+const TOKEN_KEY = 'easytier-stats-token';
+const THEME_KEY = 'easytier-theme';
+const $ = (id) => document.getElementById(id);
+const room = new URLSearchParams(location.search).get('room');
+let token = sessionStorage.getItem(TOKEN_KEY) || '';
+let snapshot = null;
+let loadedAt = 0;
+let loading = false;
+let lastTry = 0;
+
+const number = (n) => Number(n).toLocaleString('zh-CN');
+function bytes(n) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return `${n.toFixed(i === 0 || n >= 100 || Number.isInteger(n) ? 0 : 1)} ${units[i]}`;
+}
+const clock = (time, options) => new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, ...options });
+const limit = (n, unit) => (n > 0 ? `${number(n)} ${unit}` : '不限');
+
+function element(tag, text, className) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (className) e.className = className;
+  return e;
+}
+function svg(tag, attributes, text) {
+  const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [k, v] of Object.entries(attributes)) e.setAttribute(k, v);
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function fillList(id, rows) {
+  $(id).replaceChildren(...rows.map(([label, value]) => {
+    const row = element('div');
+    row.append(element('dt', label), element('dd', value));
+    return row;
+  }));
+}
+
+// Smallest round axis top with four whole steps. Bytes step in powers of two, to read as whole units.
+function axisTop(max, binary) {
+  if (binary) return Math.max(4096, 2 ** Math.ceil(Math.log2(max)));
+  if (max <= 4) return 4;
+  const magnitude = 10 ** Math.floor(Math.log10(max / 4));
+  return 4 * [1, 2, 5, 10].map((m) => m * magnitude).find((step) => step * 4 >= max);
+}
+
+function drawChart(id, hours, key, format, label, binary) {
+  const box = $(id);
+  const width = box.clientWidth;
+  if (width < 200) return; // hidden, or in the middle of a layout change
+  const height = 190;
+  const pad = { left: 58, right: 4, top: 10, bottom: 22 };
+  const top = axisTop(Math.max(...hours.map((h) => h[key])), binary);
+  const y = (v) => height - pad.bottom - (v / top) * (height - pad.top - pad.bottom);
+  const slot = (width - pad.left - pad.right) / hours.length;
+  const barWidth = Math.min(24, slot - 2);
+  const x = (i) => pad.left + slot * i + (slot - barWidth) / 2;
+
+  const chart = svg('svg', { viewBox: `0 0 ${width} ${height}`, tabindex: 0, role: 'img', 'aria-label': `${label}，按左右方向键逐小时查看` });
+  for (let i = 0; i <= 4; i += 1) {
+    const v = (top / 4) * i;
+    chart.append(
+      svg('line', { x1: pad.left, x2: width - pad.right, y1: y(v), y2: y(v), class: i ? 'grid' : 'base' }),
+      svg('text', { x: pad.left - 8, y: y(v) + 4, 'text-anchor': 'end' }, format(v)),
+    );
+  }
+  const hover = svg('rect', { class: 'hover', y: pad.top, width: slot, height: height - pad.top - pad.bottom, visibility: 'hidden' });
+  chart.append(hover);
+  const bars = hours.map((h, i) => {
+    const barTop = Math.min(y(h[key]), y(0) - 2);
+    const r = Math.min(4, barWidth / 2, y(0) - barTop);
+    const bar = svg('path', { class: 'bar', d: h[key] > 0
+      ? `M${x(i)} ${y(0)}V${barTop + r}q0 ${-r} ${r} ${-r}h${barWidth - 2 * r}q${r} 0 ${r} ${r}V${y(0)}z` : '' });
+    chart.append(bar);
+    if (i % 6 === 5) chart.append(svg('text', { x: i === 23 ? width - pad.right : x(i) + barWidth / 2, y: height - 6, 'text-anchor': i === 23 ? 'end' : 'middle' }, i === 23 ? '现在' : clock(h.start)));
+    return bar;
+  });
+
+  const tip = element('div', undefined, 'tip');
+  tip.hidden = true;
+  let selected = -1;
+  const select = (i) => {
+    bars[selected]?.classList.remove('on');
+    selected = i;
+    tip.hidden = i < 0;
+    hover.setAttribute('visibility', i < 0 ? 'hidden' : 'visible');
+    if (i < 0) return;
+    bars[i].classList.add('on');
+    hover.setAttribute('x', pad.left + slot * i);
+    tip.replaceChildren(element('b', format(hours[i][key])), `${clock(hours[i].start)} 起 1 小时`);
+    const center = pad.left + slot * (i + 0.5);
+    tip.style.left = `${center + tip.offsetWidth + 14 > width ? center - tip.offsetWidth - 14 : center + 14}px`;
+  };
+  chart.addEventListener('pointermove', (e) => {
+    const i = Math.floor((e.clientX - chart.getBoundingClientRect().left - pad.left) / slot);
+    select(i >= 0 && i < hours.length ? i : -1);
+  });
+  chart.addEventListener('pointerleave', () => select(-1));
+  chart.addEventListener('focus', () => { if (selected < 0 && chart.matches(':focus-visible')) select(hours.length - 1); });
+  chart.addEventListener('blur', () => select(-1));
+  chart.addEventListener('keydown', (e) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    select(Math.max(0, Math.min(hours.length - 1, (selected < 0 ? hours.length : selected) + step)));
+  });
+  box.replaceChildren(chart, tip);
+}
+
+function drawCharts() {
+  if (!snapshot) return;
+  drawChart('chart-peers', snapshot.history, 'peakPeers', number, '近 24 小时每小时在线节点峰值', false);
+  drawChart('chart-bytes', snapshot.history, 'relayedBytes', bytes, '近 24 小时每小时中继流量', true);
+}
+
+function render() {
+  const { now, today, history, config } = snapshot;
+  const rejected = today.rejectedNetwork + today.rejectedPeerId + today.rejectedFull + today.rejectedIpLimit
+    + today.rateLimited + today.spoofedPackets;
+  $('tiles').replaceChildren(...[
+    ['在线节点', number(now.onlinePeers)],
+    ['当前连接', number(now.connections)],
+    ['在线网络', number(now.networks)],
+    ['今日中继流量', bytes(today.relayedBytes)],
+    ['今日拦截', number(rejected)],
+  ].map(([label, value]) => {
+    const tile = element('div', undefined, 'card tile');
+    tile.append(element('span', label, 'muted'), element('b', value));
+    return tile;
+  }));
+
+  const max = now.dailyRequestLimit;
+  const used = max > 0 ? now.estimatedRequestsToday / max : 0;
+  const reset = new Date();
+  reset.setUTCHours(24, 0, 0, 0);
+  $('meter').hidden = max <= 0;
+  $('meter').setAttribute('aria-label', `已用 ${(used * 100).toFixed(1)}%，到 90% 时暂停中继`);
+  $('meter-fill').style.width = `${Math.min(100, used * 100)}%`;
+  $('meter-fill').className = used >= 0.9 ? 'bad' : used >= 0.7 ? 'warn' : '';
+  fillList('quota', [
+    ['估算请求数', max > 0 ? `${number(now.estimatedRequestsToday)} / ${number(max)}` : number(now.estimatedRequestsToday)],
+    ...(max > 0 ? [['已用', `${(used * 100).toFixed(1)}%`], ['暂停中继', '用到 90% 时']] : [['每日上限', '不限']]),
+    ['重置时间', clock(reset)],
+    ['收到消息', number(today.messages)],
+    ['中继数据包', number(today.relayedPackets)],
+  ]);
+  fillList('rejected', [
+    ['网络名或密钥不符', number(today.rejectedNetwork)],
+    ['节点 ID 被占用', number(today.rejectedPeerId)],
+    ['网络人数已满', number(today.rejectedFull)],
+    ['单 IP 连接过多', number(today.rejectedIpLimit)],
+    ['控制消息过快', number(today.rateLimited)],
+    ['伪造来源的数据包', number(today.spoofedPackets)],
+  ]);
+  fillList('config', [
+    ['中继模式', config.blockRelayData ? '禁止中继数据' : config.avoidRelay ? '尽量直连' : '允许中继'],
+    ['因暂停或禁止而丢弃', `${number(today.blockedPackets)} 个包`],
+    ['每个网络的节点上限', limit(config.maxOnlinePeers, '个')],
+    ['单 IP 连接上限', limit(config.maxConnsPerIp, '个')],
+    ['单连接控制消息上限', limit(config.maxControlMsgsPerSec, '条/秒')],
+  ]);
+  $('hours').replaceChildren(...history.toReversed().map((h) => {
+    const row = element('tr');
+    row.append(element('td', clock(h.start)), element('td', number(h.peakPeers)), element('td', bytes(h.relayedBytes)));
+    return row;
+  }));
+  drawCharts();
+
+  if (now.relayBlocked && !config.blockRelayData) {
+    notice('warn', `今日额度将用完，中继数据已暂停，${clock(reset)} 恢复。已直连的节点不受影响。`);
+  } else if (config.blockRelayData) {
+    notice('', '运行正常。中继数据已按配置禁止，节点之间只能直连。');
+  } else {
+    notice('', now.onlinePeers > 0 ? '运行正常，中继可用。' : '运行正常，目前没有节点在线。');
+  }
+}
+
+function notice(level, text) {
+  $('notice-dot').className = `dot ${level}`;
+  $('notice-text').textContent = text;
+}
+
+function showLogin(error = '') {
+  token = '';
+  snapshot = null;
+  loadedAt = 0;
+  sessionStorage.removeItem(TOKEN_KEY);
+  $('app').hidden = true;
+  $('login').hidden = false;
+  $('login-error').textContent = error;
+  $('login-error').hidden = !error;
+  $('token').focus();
+}
+
+async function load() {
+  if (loading || !token) return;
+  loading = true;
+  lastTry = Date.now();
+  $('refresh').disabled = $('enter').disabled = true;
+  const asked = token;
+  try {
+    const response = await fetch(`/stats${room ? `?room=${encodeURIComponent(room)}` : ''}`, {
+      headers: { Authorization: `Bearer ${asked}` }, cache: 'no-store', signal: AbortSignal.timeout(15_000),
+    });
+    if (token !== asked) return; // logged out meanwhile
+    if (response.status === 404) {
+      showLogin('密钥不正确，请检查 STATS_TOKEN。');
+      return;
+    }
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    snapshot = await response.json();
+    if (token !== asked) return;
+    loadedAt = Date.now();
+    sessionStorage.setItem(TOKEN_KEY, token);
+    $('token').value = '';
+    $('login').hidden = true;
+    $('app').hidden = false;
+    $('data').classList.remove('stale');
+    $('updated').textContent = `更新于 ${clock(loadedAt, { second: '2-digit' })}，每分钟刷新`;
+    render();
+  } catch (e) {
+    if (token !== asked) return;
+    const reason = `无法读取状态（${e.name === 'TimeoutError' ? '超时' : e.message}）`;
+    if (snapshot) {
+      $('data').classList.add('stale');
+      notice('bad', `${reason}，下面是 ${clock(loadedAt)} 的数据，稍后自动重试。`);
+    } else {
+      showLogin(`${reason}，请稍后再试。`);
+    }
+  } finally {
+    loading = false;
+    $('refresh').disabled = $('enter').disabled = false;
+  }
+}
+
+function applyTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  $('theme').textContent = theme === 'dark' ? '浅色' : '深色';
+}
+
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const currentTheme = () => localStorage.getItem(THEME_KEY) || (systemDark.matches ? 'dark' : 'light');
+applyTheme(currentTheme());
+systemDark.addEventListener('change', () => applyTheme(currentTheme()));
+$('theme').addEventListener('click', () => {
+  localStorage.setItem(THEME_KEY, currentTheme() === 'dark' ? 'light' : 'dark');
+  applyTheme(currentTheme());
+});
+$('room').textContent = room ? `房间 ${room}` : '';
+$('login').querySelector('form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const value = $('token').value.trim();
+  if (!/^[A-Za-z0-9_-]{16,}$/.test(value)) {
+    showLogin('密钥至少 16 位，只包含字母、数字、- 和 _。');
+    return;
+  }
+  token = value;
+  load();
+});
+$('refresh').addEventListener('click', load);
+$('logout').addEventListener('click', () => showLogin());
+new ResizeObserver(drawCharts).observe($('chart-peers'));
+
+// Refreshing stops while the page is hidden and catches up when it is shown again.
+function tick() {
+  if (document.hidden || Date.now() - lastTry < REFRESH_MS) return;
+  load();
+}
+setInterval(tick, 5_000);
+document.addEventListener('visibilitychange', tick);
+if (token) load(); else showLogin();
+</script>
+</body>
+</html>

@@ -177,15 +177,28 @@ async function main() {
 
   await step('stats are read-only numbers behind their own token', async () => {
     const text = await (await stats()).text();
-    const { now, today } = JSON.parse(text);
+    const { now, today, history } = JSON.parse(text);
     assert.equal(now.onlinePeers, 2);
     assert.equal(now.networks, 1);
     assert.equal(now.relayBlocked, false);
     assert.ok(today.relayedBytes > BODY.length, `relayedBytes ${today.relayedBytes}`);
+    assert.equal(history.length, 24);
+    assert.equal(Math.max(...history.map((h) => h.peakPeers)), 2);
+    assert.ok(history.reduce((sum, h) => sum + h.relayedBytes, 0) >= today.relayedBytes);
     assert.doesNotMatch(text, /node-|10\.144|e2e/);
     assert.match(await (await stats('?format=prometheus')).text(), /^easytier_relay_online_peers 2$/m);
     assert.equal((await stats('', ACCESS_TOKEN)).status, 404);
     assert.equal((await stats('', 'x')).status, 404);
+  });
+
+  await step('the status page holds no data and only runs its own script', async () => {
+    const res = await fetch(`http://127.0.0.1:${relayPort}/status`);
+    const html = await res.text();
+    assert.equal(res.status, 200);
+    const [, nonce] = /script-src 'nonce-([^']+)'/.exec(res.headers.get('Content-Security-Policy'));
+    assert.ok(html.includes(`<script nonce="${nonce}">`));
+    assert.doesNotMatch(html, /__NONCE__|node-[abc]|10\.144|e2e/);
+    assert.ok(!html.includes(STATS_TOKEN) && !html.includes(ACCESS_TOKEN));
   });
 
   await step('still works after idling past hibernation', async () => {

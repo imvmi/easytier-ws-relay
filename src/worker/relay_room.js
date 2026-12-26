@@ -3,7 +3,7 @@ import { createHeader, parseHeader } from './core/packet.js';
 import {
   PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES,
   HANDSHAKE_TIMEOUT_MS, PING_IDLE_MS, PEER_IDLE_TIMEOUT_MS,
-  MAX_CONNS_PER_IP, BLOCK_RELAY_DATA, DAILY_REQUEST_LIMIT, mayRelay,
+  MAX_CONNS_PER_IP, MAX_ONLINE_PEERS, MAX_CONTROL_MSGS_PER_SEC, BLOCK_RELAY_DATA, DAILY_REQUEST_LIMIT, mayRelay,
 } from './core/constants.js';
 import { loadProtos } from './core/protos.js';
 import { handleHandshake, handlePing, handleForwarding } from './core/basic_handlers.js';
@@ -78,6 +78,7 @@ export class RelayRoom {
   _statsResponse(request) {
     const sockets = this._openSockets();
     const peers = sockets.filter((ws) => ws.peerId);
+    this.stats.samplePeers(peers.length);
     const snapshot = {
       now: {
         connections: sockets.length,
@@ -88,6 +89,14 @@ export class RelayRoom {
         dailyRequestLimit: DAILY_REQUEST_LIMIT,
       },
       today: this.stats.today,
+      history: this.stats.history(),
+      config: {
+        blockRelayData: BLOCK_RELAY_DATA,
+        avoidRelay: process.env.EASYTIER_DISABLE_RELAY === '1',
+        maxConnsPerIp: MAX_CONNS_PER_IP,
+        maxOnlinePeers: MAX_ONLINE_PEERS,
+        maxControlMsgsPerSec: MAX_CONTROL_MSGS_PER_SEC,
+      },
     };
     const headers = { 'Cache-Control': 'no-store' };
     if (new URL(request.url).searchParams.get('format') === 'prometheus') {
@@ -130,6 +139,7 @@ export class RelayRoom {
   async alarm() {
     const now = Date.now();
     this.stats.add('requests');
+    this.stats.samplePeers(this._openSockets().filter((ws) => ws.peerId).length);
     if (this._updateRelayBlock()) this.peerManager.broadcastRouteUpdate(this.types);
     const groups = new Set();
     for (const ws of this._openSockets()) {

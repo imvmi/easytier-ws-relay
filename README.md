@@ -81,7 +81,7 @@ npm run deploy
 | `EASYTIER_MAX_ONLINE_PEERS` | `128` | 每个网络同时在线的节点数上限。`0` 为不限 |
 | `EASYTIER_MAX_CONTROL_MSGS_PER_SEC` | `50` | 单个连接每秒发给服务端的控制消息数，允许 10 秒的突发量，超出则断开。不限制中继数据。`0` 为不限 |
 | `EASYTIER_DAILY_REQUEST_LIMIT` | `100000` | 每天的请求额度，[用到 90% 时暂停中继数据](#免费额度保护)。`0` 为不限，付费版请设为 `0` |
-| `STATS_TOKEN` | 无 | [监控接口](#监控)的密钥，不设置则关闭，使用 Secret 类型 |
+| `STATS_TOKEN` | 无 | [状态页和监控接口](#监控)的密钥，不设置则关闭，使用 Secret 类型 |
 | `EASYTIER_DEBUG` | `0` | 设为 `1` 输出每个数据包的日志，只用于排查问题 |
 | `LOCATION_HINT` | `apac` | [Durable Object 地区](#durable-object-地区配置) |
 
@@ -117,15 +117,21 @@ Cloudflare 免费版每天有 100,000 次 Durable Object 请求（每收到 20 �
 
 ### 监控
 
-设置 Secret `STATS_TOKEN` 后可以查询运行状态。格式要求与 `ACCESS_TOKEN` 相同，但两者不能一样。
+设置 Secret `STATS_TOKEN` 后可以查看运行状态。格式要求与 `ACCESS_TOKEN` 相同，但两者不能一样。
+
+**状态页：** 用浏览器打开 `https://<你的域名>/status`，输入 `STATS_TOKEN`。页面显示在线节点数、近 24 小时趋势、额度用量、中继流量和拦截次数，每分钟刷新一次，切到后台时暂停。密钥只保存在当前标签页。加 `?room=<房间名>` 查看其他房间。
+
+![状态页（示例数据）](docs/status-page.png)
+
+**接口：**
 
 ```bash
 curl -H "Authorization: Bearer <STATS_TOKEN>" "https://<你的域名>/stats"
 ```
 
-返回在线节点数、当天的中继流量、拒绝次数和估算请求数等。接口只读，不包含网络名、主机名、IP 或密钥。加 `?room=<房间名>` 查询其他房间，加 `?format=prometheus` 输出 Prometheus 格式。
+返回在线节点数、当天的中继流量、拒绝次数、估算请求数、近 24 小时的每小时数据和限制配置等。状态页和接口都是只读的，不包含网络名、主机名、IP 或密钥。加 `?room=<房间名>` 查询其他房间，加 `?format=prometheus` 输出 Prometheus 格式。
 
-计数按 UTC 日期清零，是近似值，以 Cloudflare 控制台为准。每次查询也计 1 次请求，建议间隔不少于 1 分钟。
+计数按 UTC 日期清零，是近似值，以 Cloudflare 控制台为准。每次查询或页面刷新也计 1 次请求，建议间隔不少于 1 分钟。
 
 ## 本地开发
 
@@ -171,7 +177,9 @@ easytier-ws-relay/
 │   │   │   ├── rpc_merger.js       # RPC 分片重组
 │   │   │   ├── socket_meta.js      # 连接元数据（休眠后恢复）
 │   │   │   └── stats.js            # 当日计数与额度估算
-│   │   └── relay_room.js           # 中继房间实现
+│   │   ├── relay_room.js           # 中继房间实现
+│   │   ├── status_page.html        # 状态页
+│   │   └── status_page.js          # 状态页的响应与安全策略
 │   └── worker.js                   # Worker 入口文件
 ├── scripts/                # 辅助脚本与端到端测试
 ├── test/                   # 单元测试
