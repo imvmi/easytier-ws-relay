@@ -1,7 +1,7 @@
 {
   "name": "easytier-ws-relay",
   "version": "1.0.0",
-  "description": "",
+  "description": "EasyTier WebSocket relay for Cloudflare Workers",
   "type": "module",
   "main": "src/worker.js",
   "scripts": {
@@ -11,18 +11,16 @@
     "deploy": "wrangler deploy",
     "deploy:prod": "wrangler deploy --config wrangler.production.toml",
     "network-digest": "node scripts/network-digest.mjs",
+    "protos": "pbjs -t static-module -w es6 --no-create --no-verify --no-convert --no-delimited --no-typeurl --no-service --no-comments -o src/worker/core/protos_generated.js protos/peer_rpc.proto",
     "test": "node --test",
     "test:e2e": "node scripts/e2e.mjs"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "dependencies": {
-    "dotenv": "^16.4.5",
     "long": "^5.3.2",
-    "protobufjs": "^8.0.0",
-    "uuid": "^13.0.0",
-    "ws": "^8.18.3"
+    "protobufjs": "^8.0.0"
   },
   "devDependencies": {
     "protobufjs-cli": "^2.0.0",

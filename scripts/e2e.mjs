@@ -15,11 +15,11 @@ import { MY_PEER_ID, PacketType } from '../src/worker/core/constants.js';
 import { createHeader } from '../src/worker/core/packet.js';
 
 const CLIENT_SHA256 = {
-  '2.7.1': '8dc4f8576c7a4978c1f000630014b75ec88d172f6cb10935e72092ddd5ec7a9a',
+  '2.7.2': '5778924eea15fc83f5019cbc26f578bb7d20e9e597c9306244d3561304b1329f',
   '2.6.4': '61b659eaedba658fa66fe47d17e1426cdd77e5d02fa15fed447bb4357c09dfd6',
 };
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const VERSION = process.argv[2] || '2.7.1';
+const VERSION = process.argv[2] || '2.7.2';
 const NETWORK = 'e2e-net';
 const SECRET = 'e2e-secret';
 const ACCESS_TOKEN = crypto.randomBytes(16).toString('hex');

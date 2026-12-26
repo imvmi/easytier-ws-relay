@@ -2,10 +2,6 @@ import crypto from 'crypto';
 
 const U64_MASK = (1n << 64n) - 1n;
 
-function getRandomBytes(len) {
-  return crypto.randomBytes(len);
-}
-
 function rotl64(x, b) {
   return ((x << BigInt(b)) | (x >> (64n - BigInt(b)))) & U64_MASK;
 }
@@ -103,36 +99,6 @@ function u64ToBeBytes(u64) {
   return out;
 }
 
-export function deriveKeys(networkSecret = '') {
-  const secretBuf = Buffer.from(networkSecret, 'utf8');
-
-  const hasher128 = new DefaultHasher();
-  hasher128.write(secretBuf);
-  const first = u64ToBeBytes(hasher128.finish());
-  const key128 = Buffer.alloc(16);
-  first.copy(key128, 0);
-  hasher128.write(key128.subarray(0, 8));
-  const second = u64ToBeBytes(hasher128.finish());
-  second.copy(key128, 8);
-  hasher128.write(key128);
-
-  const hasher256 = new DefaultHasher();
-  hasher256.write(secretBuf);
-  hasher256.write(Buffer.from('easytier-256bit-key', 'utf8'));
-  const key256 = Buffer.alloc(32);
-  for (let i = 0; i < 4; i++) {
-    const chunkStart = i * 8;
-    if (chunkStart > 0) {
-      hasher256.write(key256.subarray(0, chunkStart));
-    }
-    hasher256.write(Buffer.from([i]));
-    const chunk = u64ToBeBytes(hasher256.finish());
-    chunk.copy(key256, chunkStart, 0, 8);
-  }
-
-  return { key128, key256 };
-}
-
 export function generateDigestFromStr(str1, str2, digestLen = 32) {
   const len = Number(digestLen);
   if (!Number.isInteger(len) || len <= 0 || (len % 8) !== 0) {
@@ -153,31 +119,8 @@ export function generateDigestFromStr(str1, str2, digestLen = 32) {
   return digest;
 }
 
-export function encryptAesGcm(payload, key) {
-  const nonce = getRandomBytes(12);
-  const algo = key.length === 32 ? 'aes-256-gcm' : 'aes-128-gcm';
-  const cipher = crypto.createCipheriv(algo, key, nonce);
-  const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
-  const tag = cipher.getAuthTag();
-  return Buffer.concat([ciphertext, tag, nonce]);
-}
-
-export function decryptAesGcm(payload, key) {
-  if (payload.length < 28) {
-    throw new Error(`Encrypted payload too short: ${payload.length}`);
-  }
-  const textLen = payload.length - 28;
-  const ciphertext = payload.subarray(0, textLen);
-  const tag = payload.subarray(textLen, textLen + 16);
-  const nonce = payload.subarray(textLen + 16);
-  const algo = key.length === 32 ? 'aes-256-gcm' : 'aes-128-gcm';
-  const decipher = crypto.createDecipheriv(algo, key, nonce);
-  decipher.setAuthTag(tag);
-  return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-}
-
 export function randomU64String() {
-  const b = getRandomBytes(8);
+  const b = crypto.randomBytes(8);
   let x = 0n;
   for (let i = 0; i < 8; i++) {
     x = (x << 8n) | BigInt(b[i]);
@@ -187,30 +130,4 @@ export function randomU64String() {
 
 export function sha256() {
   return crypto.createHash('sha256');
-}
-
-export function wrapPacket(createHeader, fromPeerId, toPeerId, packetType, payload, ws, opts = {}) {
-  const encryptionEnabled = !!(ws && ws.crypto && ws.crypto.enabled);
-  const disableEncrypt = !!opts.disableEncrypt;
-
-  let body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
-  let flags = 0;
-
-  if (encryptionEnabled && !disableEncrypt && packetType !== 2) {
-    const algo = ws.crypto.algorithm || 'aes-gcm';
-    if (algo === 'aes-gcm') {
-      body = encryptAesGcm(body, ws.crypto.key128);
-    } else if (algo === 'aes-256-gcm') {
-      body = encryptAesGcm(body, ws.crypto.key256);
-    } else {
-      throw new Error(`Unsupported encryption algorithm: ${algo}`);
-    }
-    flags |= 1;
-  }
-
-  const headerBuf = createHeader(fromPeerId, toPeerId, packetType, body.length);
-  headerBuf.writeUInt8(flags, 9);
-  headerBuf.writeUInt32LE(body.length, 12);
-
-  return Buffer.concat([headerBuf, body]);
 }

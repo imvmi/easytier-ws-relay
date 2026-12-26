@@ -1,11 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import Long from 'long';
 import { loadProtos } from '../src/worker/core/protos.js';
 import { handleRpcReq } from '../src/worker/core/rpc_handler.js';
 import { HEADER_SIZE } from '../src/worker/core/constants.js';
 import { PeerManager } from '../src/worker/core/peer_manager.js';
 
 const types = loadProtos();
+const TRANSACTION_ID = Long.fromString('-8070450532247928833'); // clients use all 64 bits
 
 // Calls a PeerCenterRpc method the way an official client does and returns the inner response.
 function call(pm, ws, methodIndex, request) {
@@ -13,7 +15,7 @@ function call(pm, ws, methodIndex, request) {
   ws.send = (frame) => sent.push(frame);
   const payload = types.RpcPacket.encode({
     fromPeer: ws.peerId,
-    transactionId: 1,
+    transactionId: TRANSACTION_ID,
     descriptor: { domainName: 'net', protoName: 'PeerCenterRpc', serviceName: 'PeerCenterRpc', methodIndex },
     body: types.RpcRequest.encode({ request }).finish(),
     isRequest: true,
@@ -23,6 +25,7 @@ function call(pm, ws, methodIndex, request) {
   assert.equal(sent.length, 1);
   const packet = types.RpcPacket.decode(sent[0].subarray(HEADER_SIZE));
   assert.equal(packet.compressionInfo.algo, 1);
+  assert.equal(String(packet.transactionId), String(TRANSACTION_ID));
   return types.RpcResponse.decode(packet.body).response;
 }
 

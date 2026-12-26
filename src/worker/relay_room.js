@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { createHeader, parseHeader } from './core/packet.js';
+import { parseHeader, wrapPacket } from './core/packet.js';
 import {
   PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES,
   HANDSHAKE_TIMEOUT_MS, PING_IDLE_MS, PEER_IDLE_TIMEOUT_MS,
@@ -34,7 +34,6 @@ export class EtWsRelay {
     this.ipBans = new IpBans(state.storage);
     this.infoStore = new InfoStore(state.storage, this.types);
     this.peerManager = new PeerManager(this.infoStore, this.stats);
-    this.peerManager.setTypes(this.types);
 
     // Restore sockets after hibernation to keep metadata
     this._openSockets().forEach((ws) => this._restoreSocket(ws));
@@ -158,8 +157,7 @@ export class EtWsRelay {
         } else {
           ws.pingedAt = now;
           saveSocketMeta(ws);
-          const payload = Buffer.alloc(4);
-          ws.send(Buffer.concat([createHeader(MY_PEER_ID, ws.peerId, PacketType.Ping, payload.length), payload]));
+          ws.send(wrapPacket(MY_PEER_ID, ws.peerId, PacketType.Ping, Buffer.alloc(4)));
         }
       } catch (e) {
         console.error('sweep failed for a socket:', e.message);
@@ -249,7 +247,7 @@ export class EtWsRelay {
       } else if (header.toPeerId === MY_PEER_ID && header.packetType === PacketType.RpcReq) {
         handleRpcReq(ws, header, payload, this.types, this.peerManager);
       } else if (header.toPeerId === MY_PEER_ID && header.packetType === PacketType.RpcResp) {
-        handleRpcResp(ws, header, payload, this.types, this.peerManager);
+        handleRpcResp(ws, header, payload, this.types);
       }
     } catch (e) {
       console.error('relay_room message handling error:', e);
@@ -295,13 +293,11 @@ export class EtWsRelay {
     ws.metaSavedAt = 0;
     ws.serverSessionId = meta.serverSessionId || randomU64String();
     ws.weAreInitiator = !!meta.weAreInitiator;
-    ws.crypto = { enabled: false };
   }
 
   _restoreSocket(ws) {
     const meta = ws.deserializeAttachment ? (ws.deserializeAttachment() || {}) : {};
     this._initSocket(ws, meta);
-    
     if (ws.peerId && ws.groupKey) {
       this.peerManager.restorePeer(ws);
     }
