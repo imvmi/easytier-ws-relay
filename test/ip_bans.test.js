@@ -40,12 +40,10 @@ test('strikes and bans survive hibernation', async () => {
   assert.ok(bans.remainingMs('1.1.1.1', 5) > 0);
 });
 
-test('unknown addresses are never banned, and 0 minutes turns bans off', () => {
+test('unknown addresses are never banned', () => {
   const bans = new IpBans(memoryStorage(), 10);
-  const off = new IpBans(memoryStorage(), 0);
   for (let i = 0; i < 10; i++) {
     assert.equal(bans.strike('', i), false);
-    assert.equal(off.strike('1.1.1.1', i), false);
   }
 });
 
@@ -59,7 +57,4 @@ test('a banned address no longer reaches the room, others do', async () => {
   assert.equal((await connect(from('3.3.3.3'), room(200), 0)).status, 403);
   assert.equal(calls, 1);
   assert.equal((await connect(from('4.4.4.4'), room(200), 0)).status, 200);
-  // Too many connections is not a ban: the next attempt may well succeed.
-  assert.equal((await connect(from('5.5.5.5'), room(429), 0)).status, 429);
-  assert.equal((await connect(from('5.5.5.5'), room(200), 0)).status, 200);
 });

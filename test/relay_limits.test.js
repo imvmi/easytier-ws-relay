@@ -8,7 +8,6 @@ test('control messages: burst, then a steady rate', () => {
   for (let i = 0; i < 50; i++) assert.equal(allowControlMessage(ws, 0, 5), true);
   assert.equal(allowControlMessage(ws, 0, 5), false);
   assert.equal(allowControlMessage(ws, 1000, 5), true);
-  assert.equal(allowControlMessage({ controlBucket: { tokens: 0, at: 0 } }, 0, 0), true); // 0 = off
 });
 
 test('blocking relay data keeps only peer-to-peer control messages', () => {

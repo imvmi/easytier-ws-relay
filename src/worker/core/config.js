@@ -3,7 +3,7 @@ import { generateDigestFromStr } from './crypto.js';
 
 // Defaults live here rather than in wrangler.toml `[vars]`: a variable declared in
 // wrangler.toml overwrites the dashboard value of the same name on every deploy.
-const DEFAULT_WS_PATH = 'ws';
+const WS_PREFIX = '/ws/';
 const DEFAULT_LOCATION_HINT = 'apac';
 
 // The token is a URL path segment, so only URL-safe characters are accepted.
@@ -18,15 +18,10 @@ function safeEqual(a, b) {
   return crypto.timingSafeEqual(digest(a), digest(b));
 }
 
-function getWsPath(env) {
-  const path = (env.WS_PATH || '').trim().replace(/^\/+|\/+$/g, '');
-  return '/' + (path || DEFAULT_WS_PATH);
-}
-
-// Clients connect to /<WS_PATH>/<ACCESS_TOKEN>. Without a valid token configured, nobody is let in.
+// Clients connect to /ws/<ACCESS_TOKEN>. Without a valid token configured, nobody is let in.
 export function isAuthorizedPath(pathname, env) {
   if (!hasValidAccessToken(env)) return false;
-  return safeEqual(pathname.replace(/\/$/, ''), `${getWsPath(env)}/${env.ACCESS_TOKEN}`);
+  return safeEqual(pathname.replace(/\/$/, ''), WS_PREFIX + env.ACCESS_TOKEN);
 }
 
 // Off unless set, and it must differ from ACCESS_TOKEN: a monitoring system has no business holding
@@ -38,20 +33,7 @@ function hasValidStatsToken(env) {
 
 // True for a request to the WebSocket path that carries some other token than ACCESS_TOKEN.
 export function isRejectedToken(pathname, env) {
-  return pathname.startsWith(`${getWsPath(env)}/`) && !isAuthorizedPath(pathname, env);
-}
-
-// The device list names devices, so it has a token of its own and is off unless that is set.
-export function hasValidDevicesToken(env) {
-  const token = env.DEVICES_TOKEN || '';
-  return ACCESS_TOKEN_PATTERN.test(token) && token !== env.ACCESS_TOKEN && token !== env.STATS_TOKEN;
-}
-
-// GET /devices with "Authorization: Bearer <DEVICES_TOKEN>".
-export function isAuthorizedDevicesRequest(request, env) {
-  if (request.method !== 'GET' || new URL(request.url).pathname !== '/devices') return false;
-  if (!hasValidDevicesToken(env)) return false;
-  return safeEqual(request.headers.get('Authorization') || '', `Bearer ${env.DEVICES_TOKEN}`);
+  return pathname.startsWith(WS_PREFIX) && !isAuthorizedPath(pathname, env);
 }
 
 // GET /stats with "Authorization: Bearer <STATS_TOKEN>".

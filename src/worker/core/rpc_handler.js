@@ -54,7 +54,7 @@ function toLongForProto(value) {
   return value;
 }
 
-const PEER_CENTER_TTL_MS = Number(process.env.EASYTIER_PEER_CENTER_TTL_MS || 180_000);
+const PEER_CENTER_TTL_MS = 180_000;
 const PEER_CENTER_CLEAN_INTERVAL = Math.max(30_000, Math.min(PEER_CENTER_TTL_MS / 2, 120_000));
 
 function getPeerCenterState(pm, groupKey) {

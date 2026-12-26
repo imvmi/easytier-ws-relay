@@ -1,15 +1,15 @@
 // Cloudflare Worker entry for EasyTier WebSocket relay backed by Durable Object
 // Module syntax is required for Durable Objects.
-import { RelayRoom } from './worker/relay_room';
+import { EtWsRelay } from './worker/relay_room';
 import {
-  getAllowedNetworks, getLocationHint, hasValidAccessToken, isAuthorizedDevicesRequest, isAuthorizedPath,
-  isAuthorizedStatsRequest, isRejectedToken, isStatusPageRequest,
+  getAllowedNetworks, getLocationHint, hasValidAccessToken, isAuthorizedPath, isAuthorizedStatsRequest,
+  isRejectedToken, isStatusPageRequest,
 } from './worker/core/config.js';
 import { TokenRejections } from './worker/core/token_rejections.js';
 import { connect } from './worker/core/refusals.js';
 import { statusPageResponse } from './worker/status_page.js';
 
-export { RelayRoom };
+export { EtWsRelay };
 
 const tokenRejections = new TokenRejections();
 
@@ -17,7 +17,7 @@ function getRoom(env, searchParams) {
   const roomId = searchParams.get('room') || 'default';
   const locationHint = getLocationHint(env);
   const options = locationHint ? { locationHint } : {};
-  return env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(roomId), options);
+  return env.ET_WS_RELAY.get(env.ET_WS_RELAY.idFromName(roomId), options);
 }
 
 // Always to the default room: the room name of a refused request is not to be trusted.
@@ -62,7 +62,7 @@ export default {
       return connect(request, () => getRoom(env, searchParams));
     }
 
-    if (isAuthorizedStatsRequest(request, env) || isAuthorizedDevicesRequest(request, env)) {
+    if (isAuthorizedStatsRequest(request, env)) {
       return getRoom(env, searchParams).fetch(request);
     }
 

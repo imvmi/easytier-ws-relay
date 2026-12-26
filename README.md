@@ -24,7 +24,7 @@ openssl rand -hex 32
 
 1. Fork 本仓库。
 2. 在 [Cloudflare Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers-and-pages) 导入你的 Fork。
-3. 项目名称填 `easytier-ws-relay-worker`，构建命令留空，部署命令填 `npm run deploy`。
+3. 项目名称填 `et-ws-relay`，构建命令留空，部署命令填 `npm run deploy`。
 4. 部署完成后，在 Worker 的“设置 → 变量和机密”中添加 Secret `ACCESS_TOKEN`。
 
 之后向 Fork 推送代码会自动重新部署。
@@ -74,15 +74,8 @@ easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网�
 |------|--------|------|
 | `NETWORK_SECRETS` | 无 | [限制可接入的网络](#限制可接入的网络)，建议设置（Secret） |
 | `STATS_TOKEN` | 无 | [状态页](#状态页)密钥，不设置则关闭（Secret） |
-| `DEVICES_TOKEN` | 无 | [设备列表](#状态页)密钥，不设置则关闭（Secret） |
-| `WS_PATH` | `ws` | 客户端地址中的路径 |
-| `EASYTIER_DISABLE_RELAY` | `1` | 优先直连，中继只作兜底。设为 `0` 关闭 |
 | `EASYTIER_BLOCK_RELAY_DATA` | `0` | 设为 `1` 彻底禁止中继数据，此时无法直连的设备之间**不能通信** |
 | `EASYTIER_DAILY_REQUEST_LIMIT` | `100000` | 每天的请求额度，见[免费额度](#免费额度)。付费版请设为 `0`（不限） |
-| `EASYTIER_MAX_CONNS_PER_IP` | `32` | 单个 IP 的连接数上限，`0` 为不限 |
-| `EASYTIER_MAX_ONLINE_PEERS` | `128` | 每个网络的在线设备数上限，`0` 为不限 |
-| `EASYTIER_MAX_CONTROL_MSGS_PER_SEC` | `50` | 单个连接每秒的控制消息数上限，超出会断开，`0` 为不限 |
-| `EASYTIER_AUTO_BAN_MINUTES` | `10` | 某个 IP 反复超出上述消息上限时，拒绝其新连接的分钟数，`0` 为关闭 |
 | `LOCATION_HINT` | `apac` | 服务所在[地区](https://developers.cloudflare.com/durable-objects/reference/data-location/#supported-locations-1)，如 `wnam`（北美西部）、`weur`（西欧），`auto` 为自动选择。只在首次创建时生效 |
 | `EASYTIER_DEBUG` | `0` | 设为 `1` 输出详细日志，仅用于排查问题 |
 
@@ -110,11 +103,9 @@ easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网�
 
 ![状态页（示例数据）](docs/status-page.png)
 
-设置 `STATS_TOKEN` 后，打开 `https://<你的域名>/status` 并输入该密钥，可查看在线设备数、流量、额度用量和拦截次数。
+设置 `STATS_TOKEN` 后，打开 `https://<你的域名>/status` 并输入该密钥，可查看在线设备、流量、额度用量和拦截次数。设备列表会显示设备名，不显示 IP 和网络名。
 
-再设置 `DEVICES_TOKEN`，并在状态页输入，还可以查看设备列表（会显示设备名）。
-
-两个密钥的格式要求与 `ACCESS_TOKEN` 相同，三者不能重复。
+该密钥的格式要求与 `ACCESS_TOKEN` 相同，但两者不能一样，同样不要公开。
 
 也可以用接口接入监控系统，加 `?format=prometheus` 输出 Prometheus 格式。每次查询计 1 次请求，建议间隔不少于 1 分钟：
 

@@ -22,13 +22,12 @@ export class IpBans {
 
   // How much longer the address is refused; 0 if it is welcome.
   remainingMs(ip, now = Date.now()) {
-    if (this.banMs <= 0) return 0;
     return Math.max(0, (this.records.get(ip)?.until || 0) - now);
   }
 
   // Returns true if this strike got the address banned.
   strike(ip, now = Date.now()) {
-    if (!ip || this.banMs <= 0 || this.remainingMs(ip, now) > 0) return false;
+    if (!ip || this.remainingMs(ip, now) > 0) return false;
     this._purge(now);
     const strikes = [...(this.records.get(ip)?.strikes || []), now];
     const banned = strikes.length >= STRIKES;
