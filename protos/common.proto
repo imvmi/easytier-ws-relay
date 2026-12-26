@@ -64,6 +64,21 @@ message UUID {
   uint32 part4 = 4;
 }
 
+enum NatType {
+  Unknown = 0;
+  OpenInternet = 1;
+  NoPAT = 2;
+  FullCone = 3;
+  Restricted = 4;
+  PortRestricted = 5;
+  Symmetric = 6;
+  SymUdpFirewall = 7;
+  SymmetricEasyInc = 8;
+  SymmetricEasyDec = 9;
+}
+
+message Ipv4Addr { uint32 addr = 1; }
+
 message Timestamp { // google.protobuf.Timestamp
   int64 seconds = 1;
   int32 nanos = 2;

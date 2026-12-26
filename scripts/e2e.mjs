@@ -22,6 +22,7 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const VERSION = process.argv[2] || '2.7.2';
 const NETWORK = 'e2e-net';
 const SECRET = 'e2e-secret';
+const DIGEST = generateDigestFromStr(NETWORK, SECRET).toString('hex');
 const ACCESS_TOKEN = crypto.randomBytes(16).toString('hex');
 const STATS_TOKEN = crypto.randomBytes(16).toString('hex');
 
@@ -91,7 +92,7 @@ function startRelay(extraVars = {}) {
   const vars = {
     ACCESS_TOKEN,
     STATS_TOKEN,
-    NETWORK_SECRETS: JSON.stringify({ [NETWORK]: `digest:${generateDigestFromStr(NETWORK, SECRET).toString('hex')}` }),
+    NETWORK_SECRETS: JSON.stringify({ [NETWORK]: `digest:${DIGEST}` }),
     ...extraVars,
   };
   return start('relay', 'npx', [
@@ -198,7 +199,8 @@ async function main() {
     assert.equal(history.length, 24);
     assert.equal(Math.max(...history.map((h) => h.peakPeers)), 2);
     assert.ok(history.reduce((sum, h) => sum + h.relayedBytes, 0) >= today.relayedBytes);
-    assert.doesNotMatch(text, /10\.144|e2e-(net|secret)/);
+    assert.doesNotMatch(text, /127\.0\.0\.1|e2e-secret/);
+    assert.ok(!text.includes(ACCESS_TOKEN) && !text.includes(DIGEST));
     assert.match(await (await stats('?format=prometheus')).text(), /^easytier_relay_online_peers 2$/m);
     assert.equal((await stats('', ACCESS_TOKEN)).status, 404);
     assert.equal((await stats('', 'x')).status, 404);
@@ -206,8 +208,10 @@ async function main() {
 
   await step('the device list survives hibernation', async () => {
     await sleep(15_000);
-    const [{ devices: list }, ...others] = (await (await stats()).json()).networks;
+    const [{ name, devices: list }, ...others] = (await (await stats()).json()).networks;
     assert.equal(others.length, 0);
+    assert.equal(name, NETWORK);
+    assert.deepEqual(list.map((d) => d.ipv4), ['10.144.0.1', '10.144.0.2', '10.144.0.3']);
     assert.deepEqual(list.map((d) => [d.name, d.via]), [['node-a', undefined], ['node-b', undefined], ['node-c', 'node-a']]);
     for (const d of list.slice(0, 2)) {
       assert.ok(d.relayedBytes > BODY.length && d.relayedAt > d.connectedAt, JSON.stringify(d));
