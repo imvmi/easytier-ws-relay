@@ -88,9 +88,6 @@
   .meter i.warn { background: var(--warn); }
   .meter i.bad { background: var(--bad); }
   .meter::after { content: ""; position: absolute; left: 90%; top: -4px; bottom: -4px; border-left: 2px solid var(--ink-2); }
-  .bar-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
-  #devices-form { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-  #devices-form input { flex: 1 1 220px; max-width: 360px; }
   #devices h3 { margin: 14px 0 0; font-size: 13px; font-weight: 600; }
   #devices td:first-child { overflow-wrap: anywhere; min-width: 110px; }
   #devices small { display: block; color: var(--ink-2); }
@@ -155,13 +152,8 @@
       <div class="card"><h2>在线节点</h2><p class="muted">近 24 小时，每小时峰值</p><div class="chart" id="chart-peers"></div></div>
       <div class="card"><h2>中继流量</h2><p class="muted">近 24 小时，每小时合计</p><div class="chart" id="chart-bytes"></div></div>
     </section>
-    <section class="card" id="devices-card" hidden>
-      <div class="bar-row"><h2>设备</h2><button id="devices-hide" hidden>隐藏设备</button></div>
-      <form id="devices-form">
-        <input id="devices-token" type="password" autocomplete="off" aria-label="设备密钥" placeholder="输入 DEVICES_TOKEN 查看设备" required>
-        <button class="primary">显示设备</button>
-      </form>
-      <p class="error" id="devices-error" role="alert" hidden></p>
+    <section class="card">
+      <h2>设备</h2>
       <div id="devices"></div>
     </section>
     <section class="three">
@@ -171,7 +163,7 @@
         <dl id="quota"></dl>
       </div>
       <div class="card"><h2>今日拦截</h2><dl id="rejected"></dl></div>
-      <div class="card"><h2>中继与限制</h2><dl id="config"></dl></div>
+      <div class="card"><h2>今日中继</h2><dl id="config"></dl></div>
     </section>
     <details class="card">
       <summary>每小时数据</summary>
@@ -187,13 +179,11 @@
 'use strict';
 const REFRESH_MS = 60_000; // every refresh counts towards the daily quota
 const TOKEN_KEY = 'easytier-stats-token';
-const DEVICES_KEY = 'easytier-devices-token';
 const RELAY_RECENT_MS = 5 * 60_000;
 const THEME_KEY = 'easytier-theme';
 const $ = (id) => document.getElementById(id);
 const room = new URLSearchParams(location.search).get('room');
 let token = sessionStorage.getItem(TOKEN_KEY) || '';
-let devicesToken = sessionStorage.getItem(DEVICES_KEY) || '';
 let snapshot = null;
 let loadedAt = 0;
 let loading = false;
@@ -207,7 +197,6 @@ function bytes(n) {
   return `${n.toFixed(i === 0 || n >= 100 || Number.isInteger(n) ? 0 : 1)} ${units[i]}`;
 }
 const clock = (time, options) => new Date(time).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false, ...options });
-const limit = (n, unit) => (n > 0 ? `${number(n)} ${unit}` : '不限');
 
 function duration(ms) {
   const minutes = Math.floor(Math.max(0, ms) / 60_000);
@@ -315,9 +304,9 @@ function drawCharts() {
 }
 
 function render() {
-  const { now, today, history, config } = snapshot;
-  const rejected = today.rejectedNetwork + today.rejectedPeerId + today.rejectedFull + today.rejectedIpLimit
-    + today.rateLimited + today.spoofedPackets + today.rejectedToken;
+  const { now, today, history, networks, config } = snapshot;
+  const rejected = today.rejectedNetwork + today.rejectedPeerId + today.rateLimited
+    + today.spoofedPackets + today.rejectedToken;
   $('tiles').replaceChildren(...[
     ['在线节点', number(now.onlinePeers)],
     ['当前连接', number(now.connections)],
@@ -343,24 +332,20 @@ function render() {
     ...(max > 0 ? [['已用', `${(used * 100).toFixed(1)}%`], ['暂停中继', '用到 90% 时']] : [['每日上限', '不限']]),
     ['重置时间', clock(reset)],
     ['收到消息', number(today.messages)],
-    ['中继数据包', number(today.relayedPackets)],
   ]);
   fillList('rejected', [
     ['接入密钥错误', room && room !== 'default' ? '见默认房间' : number(today.rejectedToken)],
     ['网络名或密钥不符', number(today.rejectedNetwork)],
     ['节点 ID 被占用', number(today.rejectedPeerId)],
-    ['网络人数已满', number(today.rejectedFull)],
-    ['单 IP 连接过多', number(today.rejectedIpLimit)],
     ['控制消息过快', number(today.rateLimited)],
     ['伪造来源的数据包', number(today.spoofedPackets)],
     ...(today.autoBans === undefined ? [] : [['自动拉黑次数', number(today.autoBans)]]),
   ]);
   fillList('config', [
-    ['中继模式', config.blockRelayData ? '禁止中继数据' : config.avoidRelay ? '尽量直连' : '允许中继'],
+    ['中继模式', config.blockRelayData ? '禁止中继数据' : '优先直连'],
+    ['中继流量', bytes(today.relayedBytes)],
+    ['中继数据包', number(today.relayedPackets)],
     ['因暂停或禁止而丢弃', `${number(today.blockedPackets)} 个包`],
-    ['每个网络的节点上限', limit(config.maxOnlinePeers, '个')],
-    ['单 IP 连接上限', limit(config.maxConnsPerIp, '个')],
-    ['单连接控制消息上限', limit(config.maxControlMsgsPerSec, '条/秒')],
   ]);
   $('hours').replaceChildren(...history.toReversed().map((h) => {
     const row = element('tr');
@@ -368,7 +353,7 @@ function render() {
     return row;
   }));
   drawCharts();
-  $('devices-card').hidden = !config.deviceList;
+  renderDevices(networks);
 
   if (now.relayBlocked && !config.blockRelayData) {
     notice('warn', `今日额度将用完，中继数据已暂停，${clock(reset)} 恢复。已直连的节点不受影响。`);
@@ -379,7 +364,7 @@ function render() {
   }
 }
 
-function renderDevices({ networks }) {
+function renderDevices(networks) {
   const labels = ['设备', '在线时长', '直连设备', '近 5 分钟', '中继流量'];
   const parts = networks.map(({ devices }, i) => {
     const table = element('table');
@@ -407,60 +392,18 @@ function renderDevices({ networks }) {
   $('devices').replaceChildren(...(parts.length > 0 ? parts : [element('p', '目前没有设备在线。', 'muted')]));
 }
 
-function hideDevices(error = '') {
-  devicesToken = '';
-  sessionStorage.removeItem(DEVICES_KEY);
-  $('devices').replaceChildren();
-  $('devices-form').hidden = false;
-  $('devices-hide').hidden = true;
-  $('devices-error').textContent = error;
-  $('devices-error').hidden = !error;
-}
-
-function request(path, bearer) {
-  return fetch(`${path}${room ? `?room=${encodeURIComponent(room)}` : ''}`, {
-    headers: { Authorization: `Bearer ${bearer}` }, cache: 'no-store', signal: AbortSignal.timeout(15_000),
-  });
-}
-
-async function loadDevices() {
-  if (!devicesToken) return;
-  const asked = devicesToken;
-  let error = '';
-  try {
-    const response = await request('/devices', asked);
-    const data = response.ok ? await response.json() : null;
-    if (devicesToken !== asked) return; // hidden meanwhile
-    if (response.status === 404) {
-      hideDevices('密钥不正确，请检查 DEVICES_TOKEN。');
-      return;
-    }
-    if (!data) throw new Error(`HTTP ${response.status}`);
-    sessionStorage.setItem(DEVICES_KEY, asked);
-    $('devices-token').value = '';
-    $('devices-form').hidden = true;
-    $('devices-hide').hidden = false;
-    renderDevices(data);
-  } catch (e) {
-    if (devicesToken !== asked) return;
-    error = `无法读取设备（${e.name === 'TimeoutError' ? '超时' : e.message}），稍后自动重试。`;
-  }
-  $('devices-error').textContent = error;
-  $('devices-error').hidden = !error;
-}
-
 function notice(level, text) {
   $('notice-dot').className = `dot ${level}`;
   $('notice-text').textContent = text;
 }
 
 function showLogin(error = '') {
-  hideDevices();
   token = '';
   snapshot = null;
   loadedAt = 0;
   sessionStorage.removeItem(TOKEN_KEY);
   $('app').hidden = true;
+  $('devices').replaceChildren();
   $('login').hidden = false;
   $('login-error').textContent = error;
   $('login-error').hidden = !error;
@@ -474,7 +417,9 @@ async function load() {
   $('refresh').disabled = $('enter').disabled = true;
   const asked = token;
   try {
-    const response = await request('/stats', asked);
+    const response = await fetch(`/stats${room ? `?room=${encodeURIComponent(room)}` : ''}`, {
+      headers: { Authorization: `Bearer ${asked}` }, cache: 'no-store', signal: AbortSignal.timeout(15_000),
+    });
     if (token !== asked) return; // logged out meanwhile
     if (response.status === 404) {
       showLogin('密钥不正确，请检查 STATS_TOKEN。');
@@ -491,7 +436,6 @@ async function load() {
     $('data').classList.remove('stale');
     $('updated').textContent = `更新于 ${clock(loadedAt, { second: '2-digit' })}，每分钟刷新`;
     render();
-    if (snapshot.config.deviceList) loadDevices();
   } catch (e) {
     if (token !== asked) return;
     const reason = `无法读取状态（${e.name === 'TimeoutError' ? '超时' : e.message}）`;
@@ -531,17 +475,6 @@ $('login').querySelector('form').addEventListener('submit', (e) => {
   token = value;
   load();
 });
-$('devices-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const value = $('devices-token').value.trim();
-  if (!/^[A-Za-z0-9_-]{16,}$/.test(value)) {
-    hideDevices('密钥至少 16 位，只包含字母、数字、- 和 _。');
-    return;
-  }
-  devicesToken = value;
-  loadDevices();
-});
-$('devices-hide').addEventListener('click', () => hideDevices());
 $('refresh').addEventListener('click', load);
 $('logout').addEventListener('click', () => showLogin());
 new ResizeObserver(drawCharts).observe($('chart-peers'));

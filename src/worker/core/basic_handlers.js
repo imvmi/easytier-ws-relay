@@ -1,4 +1,4 @@
-import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS, MAX_ONLINE_PEERS, MAX_FORWARD_COUNTER, mayRelay } from './constants.js';
+import { MAGIC, VERSION, MY_PEER_ID, PacketType, PEER_TAKEOVER_STALE_MS, MAX_FORWARD_COUNTER, mayRelay } from './constants.js';
 import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
 import { isNetworkAllowed, getAllowedNetworks } from './config.js';
@@ -64,7 +64,7 @@ export function handleHandshake(ws, header, payload, types, pm) {
       return;
     }
     const groupKey = `${clientNetworkName}:${digestHex}`;
-    const serverNetworkName = process.env.EASYTIER_PUBLIC_SERVER_NETWORK_NAME || 'public_server';
+    const serverNetworkName = 'public_server';
     const digest = new Uint8Array(32);
 
     ws.domainName = clientNetworkName;
@@ -100,16 +100,10 @@ export function handleHandshake(ws, header, payload, types, pm) {
       try { existingWs.close(1000, 'stale, replaced by reconnect'); } catch (_) { }
     }
 
-    if (MAX_ONLINE_PEERS > 0 && pm.listPeerIdsInGroup(groupKey).length >= MAX_ONLINE_PEERS) {
-      refuse(pm, 'rejectedFull', `network "${clientNetworkName}" already has ${MAX_ONLINE_PEERS} peers`);
-      return;
-    }
-
     if (!verified) pm.networkDigests.set(clientNetworkName, digestHex);
     ws.groupKey = groupKey;
     ws.peerId = req.myPeerId;
     pm.addPeer(req.myPeerId, ws);
-    pm.setPublicServerFlag(true);
     ws.crypto = { enabled: false };
 
     const respBuffer = types.HandshakeRequest.encode(respPayload).finish();

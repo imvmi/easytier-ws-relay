@@ -24,7 +24,6 @@ const NETWORK = 'e2e-net';
 const SECRET = 'e2e-secret';
 const ACCESS_TOKEN = crypto.randomBytes(16).toString('hex');
 const STATS_TOKEN = crypto.randomBytes(16).toString('hex');
-const DEVICES_TOKEN = crypto.randomBytes(16).toString('hex');
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'easytier-e2e-'));
 const children = [];
@@ -92,7 +91,6 @@ function startRelay(extraVars = {}) {
   const vars = {
     ACCESS_TOKEN,
     STATS_TOKEN,
-    DEVICES_TOKEN,
     NETWORK_SECRETS: JSON.stringify({ [NETWORK]: `digest:${generateDigestFromStr(NETWORK, SECRET).toString('hex')}` }),
     ...extraVars,
   };
@@ -128,10 +126,6 @@ const sees = (client, ...names) => () => {
 
 async function stats(query = '', token = STATS_TOKEN) {
   return fetch(`http://127.0.0.1:${relayPort}/stats${query}`, { headers: { Authorization: `Bearer ${token}` } });
-}
-
-async function devices(token = DEVICES_TOKEN) {
-  return fetch(`http://127.0.0.1:${relayPort}/devices`, { headers: { Authorization: `Bearer ${token}` } });
 }
 
 // Sends control messages until the relay hangs up; returns the close code.
@@ -194,7 +188,7 @@ async function main() {
     assert.deepEqual(peersOf(b), ['node-a', 'node-c']);
   });
 
-  await step('stats are read-only numbers behind their own token', async () => {
+  await step('stats need their own token', async () => {
     const text = await (await stats()).text();
     const { now, today, history } = JSON.parse(text);
     assert.equal(now.onlinePeers, 2);
@@ -204,19 +198,15 @@ async function main() {
     assert.equal(history.length, 24);
     assert.equal(Math.max(...history.map((h) => h.peakPeers)), 2);
     assert.ok(history.reduce((sum, h) => sum + h.relayedBytes, 0) >= today.relayedBytes);
-    assert.doesNotMatch(text, /node-|10\.144|e2e-(net|secret)/);
+    assert.doesNotMatch(text, /10\.144|e2e-(net|secret)/);
     assert.match(await (await stats('?format=prometheus')).text(), /^easytier_relay_online_peers 2$/m);
     assert.equal((await stats('', ACCESS_TOKEN)).status, 404);
     assert.equal((await stats('', 'x')).status, 404);
   });
 
-  await step('the device list shows names behind its own token, and survives hibernation', async () => {
-    assert.equal((await devices(STATS_TOKEN)).status, 404);
-    assert.equal((await devices(ACCESS_TOKEN)).status, 404);
+  await step('the device list survives hibernation', async () => {
     await sleep(15_000);
-    const text = await (await devices()).text();
-    assert.doesNotMatch(text, /10\.144|e2e-(net|secret)/);
-    const [{ devices: list }, ...others] = JSON.parse(text).networks;
+    const [{ devices: list }, ...others] = (await (await stats()).json()).networks;
     assert.equal(others.length, 0);
     assert.deepEqual(list.map((d) => [d.name, d.via]), [['node-a', undefined], ['node-b', undefined], ['node-c', 'node-a']]);
     for (const d of list.slice(0, 2)) {
@@ -241,7 +231,7 @@ async function main() {
     const [, nonce] = /script-src 'nonce-([^']+)'/.exec(res.headers.get('Content-Security-Policy'));
     assert.ok(html.includes(`<script nonce="${nonce}">`));
     assert.doesNotMatch(html, /__NONCE__|node-[abc]|10\.144|e2e-(net|secret)/);
-    assert.ok(!html.includes(STATS_TOKEN) && !html.includes(ACCESS_TOKEN) && !html.includes(DEVICES_TOKEN));
+    assert.ok(!html.includes(STATS_TOKEN) && !html.includes(ACCESS_TOKEN));
   });
 
   await step('still works after idling past hibernation', async () => {

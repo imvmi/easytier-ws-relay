@@ -1,5 +1,5 @@
 import { Buffer } from 'buffer';
-import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_INFO_UNREACHABLE_MS, AVOID_RELAY, BLOCK_RELAY_DATA } from './constants.js';
+import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_INFO_UNREACHABLE_MS } from './constants.js';
 import { decodeConnBitmap, encodeConnBitmap } from './conn_bitmap.js';
 import { Stats } from './stats.js';
 import { encodeRouteInfo, encodeSyncRequest } from './route_info.js';
@@ -7,41 +7,6 @@ import { createHeader } from './packet.js';
 import { wrapPacket, randomU64String } from './crypto.js';
 
 const WS_OPEN = 1; // WebSocket.OPEN in CF runtime
-
-function parseIpv4ToU32Be(ip) {
-  const parts = String(ip).trim().split('.').map(x => Number(x));
-  if (parts.length !== 4 || parts.some(x => !Number.isInteger(x) || x < 0 || x > 255)) {
-    throw new Error(`Invalid IPv4: ${ip}`);
-  }
-  return ((parts[0] << 24) >>> 0) + (parts[1] << 16) + (parts[2] << 8) + parts[3];
-}
-
-function mask32FromLen(len) {
-  const l = Number(len);
-  if (!Number.isFinite(l) || l <= 0) return 0;
-  if (l >= 32) return 0xFFFFFFFF >>> 0;
-  return (0xFFFFFFFF << (32 - l)) >>> 0;
-}
-
-function deriveSameNetworkIpv4(peerAddr, networkLength, myPeerId) {
-  const mask = mask32FromLen(networkLength);
-  const net = (peerAddr >>> 0) & mask;
-  const hostBits = 32 - Number(networkLength);
-  if (!Number.isFinite(hostBits) || hostBits <= 1 || hostBits > 30) {
-    return null;
-  }
-  const hostMax = (1 << hostBits) >>> 0;
-  const peerHost = (peerAddr >>> 0) & (~mask >>> 0);
-  let host = (Number(myPeerId) % 250) + 2;
-  if (host >= hostMax) {
-    host = (Number(myPeerId) % Math.max(hostMax - 2, 1)) + 1;
-  }
-  if (host === peerHost) {
-    host = (host + 1) % hostMax;
-    if (host === 0) host = 1;
-  }
-  return (net | host) >>> 0;
-}
 
 function makeInstId() {
   return {
@@ -75,15 +40,9 @@ export class PeerManager {
     this.routeSessions = new Map(); // groupKey -> peerId -> session state
     this.types = null;
 
-    this.allowVirtualIP = false;
-    this.ipConfiguredByEnv = !!process.env.EASYTIER_IPV4_ADDR;
-    this.netConfiguredByEnv = process.env.EASYTIER_NETWORK_LENGTH !== undefined;
-    this.ipAutoAssigned = false;
     this.myInfo = null; // lazily initialized to avoid random in global scope
-    this.sessionTtlMs = Number(process.env.EASYTIER_SESSION_TTL_MS || 3 * 60 * 1000);
+    this.sessionTtlMs = 3 * 60 * 1000;
     this.lastSessionCleanup = 0;
-
-    this.pureP2PMode = AVOID_RELAY || BLOCK_RELAY_DATA;
   }
 
   setTypes(types) {
@@ -99,68 +58,21 @@ export class PeerManager {
       version: nextVersion(0),
       featureFlag: {
         isPublicServer: true,
-        avoidRelayData: this.pureP2PMode,
+        avoidRelayData: true, // clients should relay through this server only as a last resort
         kcpInput: false,
         noRelayKcp: false
       },
-      networkLength: Number(process.env.EASYTIER_NETWORK_LENGTH || 24),
-      easytierVersion: process.env.EASYTIER_VERSION || "cf-ws-relay",
+      networkLength: 24,
+      easytierVersion: "cf-ws-relay",
       lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
-      hostname: process.env.EASYTIER_HOSTNAME || "PublicServer_WorkerRelay",
+      hostname: "PublicServer_WorkerRelay",
       udpStunInfo: 0,
       peerRouteId: randomU64String(),
       groups: [],
     };
 
-    if (this.allowVirtualIP) {
-      const ipEnv = process.env.EASYTIER_IPV4_ADDR;
-      if (ipEnv) {
-        myInfo.ipv4Addr = { addr: parseIpv4ToU32Be(ipEnv) };
-        this.ipAutoAssigned = false;
-      } else if (process.env.EASYTIER_AUTO_IPV4_ADDR === '1') {
-        const lastOctet = (Number(MY_PEER_ID) % 250) + 2;
-        myInfo.ipv4Addr = { addr: parseIpv4ToU32Be(`10.0.0.${lastOctet}`) };
-        this.ipAutoAssigned = true;
-      }
-    }
-
     this.myInfo = myInfo;
     return this.myInfo;
-  }
-
-  bumpMyInfoVersion() {
-    const myInfo = this.ensureMyInfo();
-    myInfo.version = (myInfo.version || 0) + 1;
-    myInfo.lastUpdate = { seconds: Math.floor(Date.now() / 1000), nanos: 0 };
-  }
-
-  setPublicServerFlag(isPublicServer) {
-    const myInfo = this.ensureMyInfo();
-    const next = !!isPublicServer;
-    const prev = !!(myInfo.featureFlag && myInfo.featureFlag.isPublicServer);
-    myInfo.featureFlag = {
-      ...myInfo.featureFlag,
-      isPublicServer: next,
-    };
-    if (next !== prev) {
-      this.bumpMyInfoVersion();
-    }
-  }
-
-  setPureP2PMode(enabled) {
-    const next = !!enabled;
-    if (next === this.pureP2PMode) return;
-    this.pureP2PMode = next;
-    const myInfo = this.ensureMyInfo();
-    myInfo.featureFlag = {
-      ...myInfo.featureFlag,
-      avoidRelayData: this.pureP2PMode,
-    };
-    this.bumpMyInfoVersion();
-  }
-
-  isPureP2PMode() {
-    return !!this.pureP2PMode;
   }
 
   _getPeersMap(groupKey, create = false) {
@@ -421,37 +333,6 @@ export class PeerManager {
     infos.set(peerId, info);
     info.updatedAt = Date.now();
     this.store?.putInfo(groupKey, peerId, info);
-
-    if (this.allowVirtualIP && !this.ipConfiguredByEnv && this.ipAutoAssigned) {
-      const myInfo = this.ensureMyInfo();
-      const peerIpv4 = info && info.ipv4Addr && typeof info.ipv4Addr.addr === 'number' ? (info.ipv4Addr.addr >>> 0) : null;
-      const peerNetLen = info && (info.networkLength || info.network_length);
-      const netLen = Number(peerNetLen || myInfo.networkLength || 24);
-      if (peerIpv4 !== null && Number.isFinite(netLen) && netLen > 0) {
-        const derived = deriveSameNetworkIpv4(peerIpv4, netLen, MY_PEER_ID);
-        if (derived !== null) {
-          let changed = false;
-          if (!this.netConfiguredByEnv) {
-            if (myInfo.networkLength !== netLen) {
-              myInfo.networkLength = netLen;
-              changed = true;
-            }
-          }
-          const prevAddr = myInfo.ipv4Addr && typeof myInfo.ipv4Addr.addr === 'number'
-            ? (myInfo.ipv4Addr.addr >>> 0)
-            : null;
-          if (prevAddr !== derived) {
-            myInfo.ipv4Addr = { addr: derived };
-            changed = true;
-          }
-
-          if (changed) {
-            this.bumpMyInfoVersion();
-            this.ipAutoAssigned = false;
-          }
-        }
-      }
-    }
   }
 
   broadcastRouteUpdate(types, groupKey, excludePeerId, opts = {}) {
@@ -530,27 +411,22 @@ export class PeerManager {
       }
     }
 
-    const foreignNetworkInfos = (() => {
-      const mode = (process.env.EASYTIER_HANDSHAKE_MODE || 'foreign').toLowerCase();
-      if (mode === 'same' || mode === 'same_network') return null;
-      const version = session.foreignNetVer + 1;
-      session.foreignNetVer = version;
-      return {
-        infos: [{
-          key: {
-            peerId: MY_PEER_ID,
-            networkName: process.env.EASYTIER_PUBLIC_SERVER_NETWORK_NAME || 'dev-websocket-relay'
-          },
-          value: {
-            foreignPeerIds: Array.from(allPeers),
-            lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
-            version,
-            networkSecretDigest: Buffer.alloc(32),
-            myPeerIdForThisNetwork: MY_PEER_ID
-          }
-        }]
-      };
-    })();
+    session.foreignNetVer += 1;
+    const foreignNetworkInfos = {
+      infos: [{
+        key: {
+          peerId: MY_PEER_ID,
+          networkName: 'dev-websocket-relay'
+        },
+        value: {
+          foreignPeerIds: Array.from(allPeers),
+          lastUpdate: { seconds: Math.floor(Date.now() / 1000), nanos: 0 },
+          version: session.foreignNetVer,
+          networkSecretDigest: Buffer.alloc(32),
+          myPeerIdForThisNetwork: MY_PEER_ID
+        }
+      }]
+    };
 
     const t = this.types;
     if (!t) {
@@ -576,7 +452,7 @@ export class PeerManager {
         domainName: ws.domainName || "public_server",
         protoName: 'OspfRouteRpc',
         serviceName: 'OspfRouteRpc',
-        methodIndex: process.env.EASYTIER_OSPF_ROUTE_METHOD_INDEX ? Number(process.env.EASYTIER_OSPF_ROUTE_METHOD_INDEX) : 1
+        methodIndex: 1
       },
       body: rpcRequestBytes,
       isRequest: true,

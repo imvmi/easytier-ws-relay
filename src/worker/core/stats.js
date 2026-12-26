@@ -1,6 +1,6 @@
 // Counters of one room for the current UTC day, the period of Cloudflare's free quota.
 // Peak peers and relayed bytes are also kept per hour, for the chart on the status page.
-// They only hold numbers: no network names, host names, addresses or keys.
+// The counters only hold numbers: no network names, host names, addresses or keys.
 
 const KEY = 'stats';
 // Hibernation drops memory after 10 quiet seconds. Saving this long after the first unsaved count
@@ -25,9 +25,7 @@ const emptyDay = (now) => ({
   spoofedPackets: 0,
   rejectedToken: 0, // only counted in the default room
   rejectedNetwork: 0,
-  rejectedFull: 0,
   rejectedPeerId: 0,
-  rejectedIpLimit: 0,
   rateLimited: 0,
   autoBans: 0,
 });
