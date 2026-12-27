@@ -1,6 +1,6 @@
 // Per-socket state that must survive Durable Object hibernation lives in the socket attachment.
 export function saveSocketMeta(ws) {
-  ws.metaSavedAt = Date.now();
+  ws.metaDirty = false;
   ws.serializeAttachment?.({
     peerId: ws.peerId,
     clientIp: ws.clientIp,
@@ -13,6 +13,8 @@ export function saveSocketMeta(ws) {
     weAreInitiator: ws.weAreInitiator,
     relayedBytes: ws.relayedBytes,
     relayedAt: ws.relayedAt,
+    pushedAt: ws.pushedAt,
+    stats: ws.stats, // see Stats.snapshot()
   });
 }
 

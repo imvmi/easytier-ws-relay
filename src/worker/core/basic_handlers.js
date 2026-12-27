@@ -146,6 +146,7 @@ export function handleForwarding(sourceWs, header, fullMessage, types, pm) {
       for (const ws of [sourceWs, targetWs]) {
         ws.relayedBytes = (ws.relayedBytes || 0) + fullMessage.length;
         ws.relayedAt = Date.now();
+        ws.metaDirty = true;
       }
     }
   } catch (e) {

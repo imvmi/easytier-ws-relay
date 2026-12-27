@@ -1,4 +1,4 @@
-import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP } from './constants.js';
+import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_REPEAT_MS } from './constants.js';
 import { wrapPacket } from './packet.js';
 import { sha256 } from './crypto.js';
 import { readRouteInfos } from './route_info.js';
@@ -272,12 +272,16 @@ function handleSyncRouteInfo(ws, fromPeerId, reqRpcPacket, syncReq, types, pm) {
     // Don't rethrow - we want the RPC to complete even if pushRouteUpdateTo fails
   }
 
-  // After responding, push our current route info back to the requester (mirrors node behavior).
-  try {
-    pm.pushRouteUpdateTo(fromPeerId, ws, types);
-    debug(`Successfully pushed route update to peer ${fromPeerId}`);
-  } catch (e) {
-    console.error(`Failed to push route update to peer ${fromPeerId}:`, e);
+  // Push our current route info back to a requester that had something to tell. Each push makes the
+  // client answer, so an empty sync only gets one when the last is a while ago.
+  const isEmpty = !syncReq.connBitmap && !syncReq.peerInfos?.items?.length;
+  if (!isEmpty || Date.now() - (ws.pushedAt || 0) >= ROUTE_REPEAT_MS) {
+    try {
+      pm.pushRouteUpdateTo(fromPeerId, ws, types);
+      debug(`Successfully pushed route update to peer ${fromPeerId}`);
+    } catch (e) {
+      console.error(`Failed to push route update to peer ${fromPeerId}:`, e);
+    }
   }
 
   if (changed) {

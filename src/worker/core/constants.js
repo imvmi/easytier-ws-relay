@@ -37,6 +37,10 @@ export const PEER_IDLE_TIMEOUT_MS = 60_000; // still silent -> drop
 export const ROUTE_INFO_TTL_MS = 3_660_000;
 export const ROUTE_INFO_UNREACHABLE_MS = 60_000;
 
+// Clients send an empty route sync about every 11 seconds. A reply is all it needs: changes are pushed
+// when they happen, so what we know is only repeated this often, in case a client dropped some of it.
+export const ROUTE_REPEAT_MS = 60_000;
+
 // Per connection. Data relayed between peers is not rate limited.
 export const MAX_CONTROL_MSGS_PER_SEC = 50;
 

@@ -396,6 +396,8 @@ export class PeerManager {
     const rpcPacketBytes = types.RpcPacket.encode(rpcReqPacket).finish();
     try {
       ws.send(wrapPacket(MY_PEER_ID, targetPeerId, PacketType.RpcReq, rpcPacketBytes));
+      ws.pushedAt = Date.now();
+      ws.metaDirty = true;
     } catch (e) {
       // ignore
     }
