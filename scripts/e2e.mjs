@@ -161,7 +161,8 @@ async function main() {
   await step('relay starts', () => until('healthz', 60, healthy));
 
   await step('clients find each other, also behind another client', async () => {
-    a = await startClient('node-a', '10.144.0.1', relayUrl, { args: ['-l', `tcp://127.0.0.1:${listenA}`] });
+    a = await startClient('node-a', '10.144.0.1', relayUrl, { args: ['-l', `tcp://127.0.0.1:${listenA}`,
+      '-n', '192.168.66.0/24', '-n', '192.168.67.1/32', '-n', '192.168.0.0/24->192.168.12.0/24'] });
     b = await startClient('node-b', '10.144.0.2', relayUrl, {
       args: ['--no-listener',
         '--port-forward', `tcp://127.0.0.1:${toA}/10.144.0.1:${webPort}`,
@@ -212,6 +213,7 @@ async function main() {
     assert.equal(others.length, 0);
     assert.equal(name, NETWORK);
     assert.deepEqual(list.map((d) => d.ipv4), ['10.144.0.1', '10.144.0.2', '10.144.0.3']);
+    assert.deepEqual(list.map((d) => d.subnets.sort()), [['192.168.12.0/24', '192.168.66.0/24', '192.168.67.1/32'], [], []]);
     assert.deepEqual(list.map((d) => [d.name, d.via]), [['node-a', undefined], ['node-b', undefined], ['node-c', 'node-a']]);
     for (const d of list.slice(0, 2)) {
       assert.ok(d.relayedBytes > BODY.length && d.relayedAt > d.connectedAt, JSON.stringify(d));

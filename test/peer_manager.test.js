@@ -99,7 +99,7 @@ test('the device list tells direct connections, relayed data and devices behind 
   const S = MY_PEER_ID;
   const sockets = [1, 2, 3].map((pid) => connect(pm, pid));
   sockets.forEach((ws, i) => {
-    pm.updatePeerInfo(G, i + 1, { peerId: i + 1, version: 2, hostname: `dev-${i + 1}`, ipv4Addr: { addr: 0xc0a80a01 + i }, udpNatType: [3, 6, 99][i] });
+    pm.updatePeerInfo(G, i + 1, { peerId: i + 1, version: 2, hostname: `dev-${i + 1}`, ipv4Addr: { addr: 0xc0a80a01 + i }, udpNatType: [3, 6, 99][i], proxyCidrs: [['192.168.66.0/24', '10.0.0.1'], [], undefined][i] });
     ws.connectedAt = 100 + i;
   });
   sockets[2].relayedBytes = 50;
@@ -110,9 +110,9 @@ test('the device list tells direct connections, relayed data and devices behind 
   pm.updatePeerInfo(G, 9, { peerId: 9, hostname: 'dev-9' });
 
   assert.deepEqual(pm.listDevices(), [{ name: 'net', devices: [
-    { name: 'dev-1', ipv4: '192.168.10.1', natType: 'FullCone', directPeers: 2, connectedAt: 100, relayedBytes: 0, relayedAt: 0 },
-    { name: 'dev-2', ipv4: '192.168.10.2', natType: 'Symmetric', directPeers: 1, connectedAt: 101, relayedBytes: 0, relayedAt: 0 },
-    { name: 'dev-3', ipv4: '192.168.10.3', natType: 'Unknown', directPeers: 0, connectedAt: 102, relayedBytes: 50, relayedAt: 7 },
-    { name: 'dev-9', ipv4: '', natType: 'Unknown', directPeers: 1, via: 'dev-1' },
+    { name: 'dev-1', ipv4: '192.168.10.1', subnets: ['192.168.66.0/24', '10.0.0.1/32'], natType: 'FullCone', directPeers: 2, connectedAt: 100, relayedBytes: 0, relayedAt: 0 },
+    { name: 'dev-2', ipv4: '192.168.10.2', subnets: [], natType: 'Symmetric', directPeers: 1, connectedAt: 101, relayedBytes: 0, relayedAt: 0 },
+    { name: 'dev-3', ipv4: '192.168.10.3', subnets: [], natType: 'Unknown', directPeers: 0, connectedAt: 102, relayedBytes: 50, relayedAt: 7 },
+    { name: 'dev-9', ipv4: '', subnets: [], natType: 'Unknown', directPeers: 1, via: 'dev-1' },
   ] }]);
 });

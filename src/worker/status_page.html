@@ -105,11 +105,11 @@
     .tile:nth-child(n+4) { grid-column: span 3; }
     .two, .three { grid-template-columns: 1fr; }
   }
-  @media (max-width: 800px) {
+  @media (max-width: 900px) {
     #devices tr:first-child { display: none; }
     #devices tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; padding: 10px 0; border-top: 1px solid var(--line); }
     #devices td { display: flex; justify-content: space-between; border: 0; padding: 0; }
-    #devices td:nth-child(-n+3) { grid-column: 1 / -1; }
+    #devices td:nth-child(-n+4) { grid-column: 1 / -1; }
     #devices td:first-child { display: block; font-weight: 600; }
     #devices small { font-weight: 400; }
     #devices td::before { content: attr(data-label); color: var(--ink-2); }
@@ -385,7 +385,7 @@ const NAT_TYPES = {
 };
 
 function renderDevices(networks) {
-  const labels = ['设备', '虚拟 IP', '网络类型', '在线时长', '直连设备', '近 5 分钟', '中继流量'];
+  const labels = ['设备', '虚拟 IP', '子网代理', '网络类型', '在线时长', '直连设备', '近 5 分钟', '中继流量'];
   const parts = networks.map(({ name: network, devices }) => {
     const table = element('table');
     const head = element('tr');
@@ -399,7 +399,8 @@ function renderDevices(networks) {
         : [duration(Date.now() - d.connectedAt), Date.now() - d.relayedAt < RELAY_RECENT_MS ? '走中继' : '无中继', bytes(d.relayedBytes)];
       const [ease, kind] = NAT_TYPES[d.natType] || NAT_TYPES.Unknown;
       const nat = [ease, element('small', kind)];
-      const values = [d.ipv4 || '未设置', nat, cells[0], others > 0 ? `${d.directPeers} / ${others}` : '—', cells[1], cells[2]];
+      const subnets = d.subnets.length > 0 ? d.subnets.map((s) => element('div', s)) : '无';
+      const values = [d.ipv4 || '未设置', subnets, nat, cells[0], others > 0 ? `${d.directPeers} / ${others}` : '—', cells[1], cells[2]];
       row.append(name, ...values.map((value, column) => {
         const cell = element('td');
         const content = element('span');
