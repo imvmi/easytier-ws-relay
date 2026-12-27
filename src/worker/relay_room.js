@@ -3,7 +3,7 @@ import { parseHeader, wrapPacket } from './core/packet.js';
 import {
   PacketType, HEADER_SIZE, MY_PEER_ID, MAX_MESSAGE_BYTES,
   HANDSHAKE_TIMEOUT_MS, PING_IDLE_MS, PEER_IDLE_TIMEOUT_MS,
-  BANNED_STATUS, BLOCK_RELAY_DATA, DAILY_REQUEST_LIMIT, mayRelay,
+  BANNED_STATUS, BLOCK_RELAY_DATA, mayRelay,
 } from './core/constants.js';
 import { loadProtos } from './core/protos.js';
 import { handleHandshake, handlePing, handleForwarding } from './core/basic_handlers.js';
@@ -32,7 +32,6 @@ export class EtWsRelay {
     // Saving counters is the last thing before hibernation, so it also keeps those of the sockets.
     this.stats.beforeSave = () => this._openSockets()
       .filter((ws) => ws.relayedAt >= ws.metaSavedAt).forEach(saveSocketMeta);
-    this.relayBlocked = BLOCK_RELAY_DATA;
     this.ipBans = new IpBans(state.storage);
     this.infoStore = new InfoStore(state.storage, this.types);
     this.offlineDevices = new OfflineDevices(state.storage);
@@ -45,13 +44,12 @@ export class EtWsRelay {
       await this.stats.load();
       await this.ipBans.load();
       await this.offlineDevices.load();
-      this._updateRelayBlock();
       await this.infoStore.restoreInto(this.peerManager, this.stats.savedAt || Date.now());
     });
   }
 
   async fetch(request) {
-    this.stats.add('requests');
+    this.stats.touch();
     if (isAuthorizedStatsRequest(request, this.env)) return this._statsResponse(request);
     const url = new URL(request.url);
     // Only the Worker itself sends this: it passes on no other POST request.
@@ -99,9 +97,7 @@ export class EtWsRelay {
         connections: sockets.length,
         onlinePeers: peers.length,
         networks: new Set(peers.map((ws) => ws.groupKey)).size,
-        relayBlocked: this.relayBlocked,
-        estimatedRequestsToday: this.stats.estimatedRequests(),
-        dailyRequestLimit: DAILY_REQUEST_LIMIT,
+        relayBlocked: BLOCK_RELAY_DATA,
       },
       today: this.stats.today,
       history: this.stats.history(),
@@ -115,15 +111,6 @@ export class EtWsRelay {
       return new Response(toPrometheus(snapshot), { headers: { ...headers, 'Content-Type': 'text/plain; version=0.0.4' } });
     }
     return Response.json(snapshot, { headers });
-  }
-
-  // Relaying data is what uses up the daily quota. Stop it before the quota is gone, because then
-  // Cloudflare would cut off everything.
-  _updateRelayBlock() {
-    const blocked = BLOCK_RELAY_DATA || this.stats.isRelayQuotaSpent(DAILY_REQUEST_LIMIT);
-    if (blocked === this.relayBlocked) return;
-    this.relayBlocked = blocked;
-    console.warn(blocked ? 'daily request quota nearly spent: relaying data stops until 00:00 UTC' : 'relaying data resumes');
   }
 
   // When this socket next needs attention: handshake deadline, ping, or idle timeout.
@@ -148,9 +135,8 @@ export class EtWsRelay {
 
   async alarm() {
     const now = Date.now();
-    this.stats.add('requests');
+    this.stats.touch();
     this.stats.samplePeers(this._openSockets().filter((ws) => ws.peerId).length);
-    this._updateRelayBlock();
     const groups = new Set();
     for (const ws of this._openSockets()) {
       try {
@@ -190,8 +176,7 @@ export class EtWsRelay {
 
   async webSocketMessage(ws, message) {
     try {
-      this.stats.add('messages');
-      this._updateRelayBlock();
+      this.stats.touch();
       let buffer = null;
       if (message instanceof ArrayBuffer) {
         buffer = Buffer.from(message);
@@ -275,7 +260,7 @@ export class EtWsRelay {
       this.stats.add('spoofedPackets');
       return;
     }
-    if (!mayRelay(packetType, this.relayBlocked)) {
+    if (!mayRelay(packetType, BLOCK_RELAY_DATA)) {
       this.stats.add('blockedPackets');
       return;
     }

@@ -268,13 +268,13 @@ async function main() {
     await until('b reaches a', 60, fetchThrough(toA));
     await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
     const after = (await (await stats()).json()).today;
-    if (after.day === before.day) assert.ok(after.messages > before.messages, 'message count survives');
+    if (after.day === before.day) assert.ok(after.relayedBytes > before.relayedBytes, 'relayed bytes survive');
   });
 
-  await step('near the daily quota data stops, but peers stay known', async () => {
+  await step('with relaying forbidden data stops, but peers stay known', async () => {
     stop(relay);
     await sleep(2000);
-    relay = startRelay({ EASYTIER_DAILY_REQUEST_LIMIT: '1', EASYTIER_AUTO_BAN_MINUTES: '0.5' });
+    relay = startRelay({ EASYTIER_BLOCK_RELAY_DATA: '1', EASYTIER_AUTO_BAN_MINUTES: '0.5' });
     await until('healthz', 60, healthy);
     await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
     await assert.rejects(fetchThrough(toA)());

@@ -75,7 +75,6 @@ easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网�
 | `NETWORK_SECRETS` | 无 | [限制可接入的网络](#限制可接入的网络)，建议设置（Secret） |
 | `STATS_TOKEN` | 无 | [状态页](#状态页)密钥，不设置则关闭（Secret） |
 | `EASYTIER_BLOCK_RELAY_DATA` | `0` | 设为 `1` 彻底禁止中继数据，此时无法直连的设备之间**不能通信** |
-| `EASYTIER_DAILY_REQUEST_LIMIT` | `100000` | 每天的请求额度，见[免费额度](#免费额度)。付费版请设为 `0`（不限） |
 | `LOCATION_HINT` | `apac` | 服务所在[地区](https://developers.cloudflare.com/durable-objects/reference/data-location/#supported-locations-1)，如 `wnam`（北美西部）、`weur`（西欧），`auto` 为自动选择。只在首次创建时生效 |
 | `EASYTIER_DEBUG` | `0` | 设为 `1` 输出详细日志，仅用于排查问题 |
 
@@ -103,7 +102,7 @@ easytier-core -i 10.144.144.1 --network-name <网络名> --network-secret <网�
 
 ![状态页（示例数据）](docs/status-page.png)
 
-设置 `STATS_TOKEN` 后，打开 `https://<你的域名>/status` 并输入该密钥，可查看在线设备、流量、额度用量和拦截次数。设备列表按网络分组，显示设备名、虚拟 IP、子网代理网段（设置了网段映射时为映射后的网段）、网络类型（是否容易直连）、EasyTier 版本，以及与其他每台设备是否直连、延迟多少，不显示公网 IP 和密钥。版本旁的“可升级”表示低于同一网络中的最高版本。
+设置 `STATS_TOKEN` 后，打开 `https://<你的域名>/status` 并输入该密钥，可查看在线设备、流量和拦截次数，“今日”数据在北京时间 8 点清零。设备列表按网络分组，显示设备名、虚拟 IP、子网代理网段（设置了网段映射时为映射后的网段）、网络类型（是否容易直连）、EasyTier 版本，以及与其他每台设备是否直连、延迟多少，不显示公网 IP 和密钥。版本旁的“可升级”表示低于同一网络中的最高版本。
 
 离线设备保留 7 天，最多 50 台，按设备名识别，所以同一网络中的设备名不要重复。“离线”指与本服务断开，已直连的设备之间可能仍然相通。
 
@@ -116,10 +115,6 @@ curl -H "Authorization: Bearer <STATS_TOKEN>" "https://<你的域名>/stats"
 ```
 
 密钥含中文等特殊字符时，这里要填 URL 编码后的内容。
-
-### 免费额度
-
-Cloudflare 免费版每天有 100,000 次请求额度，北京时间 8 点重置。估算用量达到 90% 时，服务会暂停中继数据，直到重置：已直连的设备不受影响，设备仍可接入和打洞，但**只能靠中继通信的设备在此期间不通**。
 
 ## 本地开发
 
