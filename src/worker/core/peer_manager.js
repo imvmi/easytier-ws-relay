@@ -1,6 +1,7 @@
 import { Buffer } from 'buffer';
 import { MY_PEER_ID, PacketType, MAX_PEERS_PER_GROUP, ROUTE_INFO_TTL_MS, ROUTE_INFO_UNREACHABLE_MS } from './constants.js';
 import { decodeConnBitmap, encodeConnBitmap } from './conn_bitmap.js';
+import { OfflineDevices } from './offline_devices.js';
 import { Stats } from './stats.js';
 import { encodeRouteInfo, encodeSyncRequest } from './route_info.js';
 import { wrapPacket } from './packet.js';
@@ -28,6 +29,17 @@ const MAX_LISTED_SUBNETS = 200;
 const formatSubnets = (cidrs = []) => cidrs.slice(0, MAX_LISTED_SUBNETS)
   .map((cidr) => (cidr.includes('/') ? cidr : `${cidr}/32`).slice(0, 64));
 
+const MAX_LISTED_PEERS = 50; // per device
+
+const networkOf = (groupKey) => groupKey.slice(0, groupKey.lastIndexOf(':')); // without the digest
+
+// What the device list shows of a device whether it is online or not.
+const describe = (info) => ({
+  name: String(info?.hostname || '').slice(0, 64),
+  ipv4: info?.ipv4Addr ? formatIpv4(info.ipv4Addr.addr) : '',
+  version: String(info?.easytierVersion || '').slice(0, 64),
+});
+
 // The server's own versions must keep growing across hibernation, or clients ignore its updates as
 // outdated.
 const nextVersion = (current) => Math.max((current || 0) + 1, Math.floor(Date.now() / 1000));
@@ -36,9 +48,10 @@ const nextVersion = (current) => Math.max((current || 0) + 1, Math.floor(Date.no
 // one (nor with its own previous incarnation), so this must never become a module-level global.
 export class PeerManager {
   // store: optional InfoStore
-  constructor(store = null, stats = new Stats()) {
+  constructor(store = null, stats = new Stats(), offline = new OfflineDevices()) {
     this.store = store;
     this.stats = stats;
+    this.offline = offline;
     this.networkDigests = new Map(); // network name -> digest of the peers currently in it
     this.peerCenterByGroup = new Map();
     this.lastPeerCenterClean = 0;
@@ -112,15 +125,16 @@ export class PeerManager {
     const peers = this._getPeersMap(groupKey, false);
     // A replaced socket closes after its successor registered under the same id: leave that alone.
     if (!peers || peers.get(peerId) !== ws) return false;
+    const lastSeen = ws.lastSeen || Date.now();
     peers.delete(peerId);
-    this._deleteInfo(groupKey, peerId);
+    this._deleteInfo(groupKey, peerId, lastSeen);
     if (this.linksByGroup.get(groupKey)?.delete(peerId)) this.store?.deleteLinks(groupKey, peerId);
     this._bumpServerConns(groupKey);
     // Peers behind the one that left are gone with it, unless someone else leads to them.
-    this._pruneInfos(groupKey, (pid) => !this.isReachable(groupKey, pid));
+    this._pruneInfos(groupKey, (pid) => !this.isReachable(groupKey, pid), lastSeen);
 
     if (peers.size === 0) {
-      for (const pid of [...(this._getPeerInfosMap(groupKey, false)?.keys() || [])]) this._deleteInfo(groupKey, pid);
+      for (const pid of [...(this._getPeerInfosMap(groupKey, false)?.keys() || [])]) this._deleteInfo(groupKey, pid, lastSeen);
       this.networkDigests.delete(ws.domainName);
       this.peerCenterByGroup.delete(groupKey);
       this.peersByGroup.delete(groupKey);
@@ -189,34 +203,58 @@ export class PeerManager {
     return !!this.routeTo(groupKey, peerId);
   }
 
+  listGroups() {
+    return [...this.peersByGroup.entries()].filter(([, peers]) => peers.size > 0).map(([groupKey]) => groupKey);
+  }
+
+  // Ids of the peers in a group that can be reached, connected here or behind another peer.
+  listReachable(groupKey) {
+    const ids = new Set([...this.listPeerIdsInGroup(groupKey), ...(this._getPeerInfosMap(groupKey, false)?.keys() || [])]);
+    ids.delete(MY_PEER_ID);
+    return [...ids].filter((pid) => this.isReachable(groupKey, pid));
+  }
+
   // For the owner's device list, as the devices announced themselves. ipv4 and subnets are
   // addresses inside the network; public addresses, ids and the digest of the network secret stay out of it.
-  listDevices() {
-    return [...this.peersByGroup.entries()].filter(([, peers]) => peers.size > 0).map(([groupKey, peers]) => {
-      const infos = this._getPeerInfosMap(groupKey, false);
-      const nameOf = (pid) => String(infos?.get(pid)?.hostname || '').slice(0, 64);
-      const ids = new Set([...peers.keys(), ...(infos?.keys() || [])]);
-      ids.delete(MY_PEER_ID);
-      const neighbors = new Map([...ids].map((pid) => [pid, this._linksOf(groupKey, pid)?.neighbors || new Set()]));
-      const devices = [...ids].filter((pid) => this.isReachable(groupKey, pid)).map((pid) => {
-        const ws = peers.get(pid);
-        const info = infos?.get(pid);
-        const device = {
-          name: nameOf(pid),
-          ipv4: info?.ipv4Addr ? formatIpv4(info.ipv4Addr.addr) : '',
-          subnets: formatSubnets(info?.proxyCidrs),
-          natType: NatType[info?.udpNatType] || 'Unknown',
-          directPeers: [...ids].filter((other) => other !== pid
-            && (neighbors.get(pid).has(other) || neighbors.get(other).has(pid))).length,
-        };
-        if (ws) {
-          return { ...device, connectedAt: ws.connectedAt, relayedBytes: ws.relayedBytes || 0, relayedAt: ws.relayedAt || 0 };
-        }
-        return { ...device, via: nameOf(this.routeTo(groupKey, pid).peerId) };
-      });
-      const name = groupKey.slice(0, groupKey.lastIndexOf(':')); // without the digest
-      return { name, devices: devices.sort((a, b) => a.name.localeCompare(b.name)) };
-    });
+  // latencies: see Latencies.queryAll().
+  listDevices(latencies = new Map()) {
+    const networks = new Map(this.listGroups().map((groupKey) => (
+      [networkOf(groupKey), { name: networkOf(groupKey), devices: this._listOnline(groupKey, latencies.get(groupKey)), offline: [] }])));
+    const isOnline = (network, name) => !!networks.get(network)?.devices.some((d) => d.name === name);
+    for (const { network, ...device } of this.offline.list(isOnline)) {
+      if (!networks.has(network)) networks.set(network, { name: network, devices: [], offline: [] });
+      networks.get(network).offline.push(device);
+    }
+    return [...networks.values()];
+  }
+
+  _listOnline(groupKey, latencyOf) {
+    const infos = this._getPeerInfosMap(groupKey, false);
+    const nameOf = (pid) => describe(infos?.get(pid)).name;
+    const ids = this.listReachable(groupKey);
+    const neighbors = new Map(ids.map((pid) => [pid, this._linksOf(groupKey, pid)?.neighbors || new Set()]));
+    const isDirect = (a, b) => neighbors.get(a).has(b) || neighbors.get(b).has(a);
+    return ids.map((pid) => {
+      const ws = this.getPeerWs(pid, groupKey);
+      const info = infos?.get(pid);
+      const others = ids.filter((other) => other !== pid);
+      const direct = others.filter((other) => isDirect(pid, other));
+      const device = {
+        ...describe(info),
+        subnets: formatSubnets(info?.proxyCidrs),
+        natType: NatType[info?.udpNatType] || 'Unknown',
+        directPeers: direct.length,
+        // Those without a direct connection first: they are what the owner looks for.
+        peers: [...others.filter((other) => !isDirect(pid, other)), ...direct].slice(0, MAX_LISTED_PEERS)
+          .map((other) => (isDirect(pid, other)
+            ? { name: nameOf(other), direct: true, latencyMs: latencyOf?.(pid, other) }
+            : { name: nameOf(other), direct: false })),
+      };
+      if (ws) {
+        return { ...device, connectedAt: ws.connectedAt, relayedBytes: ws.relayedBytes || 0, relayedAt: ws.relayedAt || 0 };
+      }
+      return { ...device, via: nameOf(this.routeTo(groupKey, pid).peerId) };
+    }).sort((a, b) => a.name.localeCompare(b.name));
   }
 
   listPeerIdsInGroup(groupKey) {
@@ -224,10 +262,19 @@ export class PeerManager {
     return peers ? Array.from(peers.keys()) : [];
   }
 
-  _deleteInfo(groupKey, peerId) {
-    const deleted = !!this._getPeerInfosMap(groupKey, false)?.delete(peerId);
-    if (deleted) this.store?.deleteInfo(groupKey, peerId);
-    return deleted;
+  // The info of a device goes when the device does, so this is where it becomes an offline one.
+  _deleteInfo(groupKey, peerId, lastSeen = Date.now()) {
+    const infos = this._getPeerInfosMap(groupKey, false);
+    const info = infos?.get(peerId);
+    if (!info) return false;
+    infos.delete(peerId);
+    this.store?.deleteInfo(groupKey, peerId);
+    this._addOffline(groupKey, info, lastSeen);
+    return true;
+  }
+
+  _addOffline(groupKey, info, lastSeen) {
+    this.offline.add({ network: networkOf(groupKey), ...describe(info), lastSeen });
   }
 
   // Re-register a socket after hibernation. The network's digest is part of its group key.
@@ -236,19 +283,23 @@ export class PeerManager {
     this.addPeer(ws.peerId, ws);
   }
 
-  // Put back a stored info. Returns false if its peer is no longer reachable.
-  restoreInfo(groupKey, peerId, info, updatedAt) {
-    if (!this.isReachable(groupKey, peerId)) return false;
+  // Put back a stored info. Returns false if its peer is no longer reachable: it left while the room
+  // was not running, for example during a deployment.
+  restoreInfo(groupKey, peerId, info, updatedAt, lastActive = Date.now()) {
+    if (!this.isReachable(groupKey, peerId)) {
+      this._addOffline(groupKey, info, lastActive);
+      return false;
+    }
     info.updatedAt = updatedAt;
     this._getPeerInfosMap(groupKey, true).set(peerId, info);
     return true;
   }
 
   // Deletes the infos of peers without a connection for which isGone returns true.
-  _pruneInfos(groupKey, isGone) {
+  _pruneInfos(groupKey, isGone, lastSeen) {
     let changed = false;
     for (const [pid, info] of [...(this._getPeerInfosMap(groupKey, false) || [])]) {
-      if (!this.getPeerWs(pid, groupKey) && isGone(pid, info)) changed = this._deleteInfo(groupKey, pid) || changed;
+      if (!this.getPeerWs(pid, groupKey) && isGone(pid, info)) changed = this._deleteInfo(groupKey, pid, lastSeen) || changed;
     }
     return changed;
   }

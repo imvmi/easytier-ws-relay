@@ -35,11 +35,12 @@ export class InfoStore {
     this._delete(keyOf(LINKS, groupKey, peerId));
   }
 
-  async restoreInto(pm) {
+  // lastActive: when the room was last known to run.
+  async restoreInto(pm, lastActive = Date.now()) {
     // Links first: they decide which infos still matter.
     await this._restore(LINKS, (groupKey, peerId, links) => pm.restoreLinks(groupKey, peerId, links));
     await this._restore(INFO, (groupKey, peerId, { bytes, updatedAt }) => (
-      pm.restoreInfo(groupKey, peerId, decodeRouteInfo(this.types, bytes), updatedAt)));
+      pm.restoreInfo(groupKey, peerId, decodeRouteInfo(this.types, bytes), updatedAt, lastActive)));
   }
 
   // restore() returns false if the entry is obsolete.
