@@ -190,9 +190,11 @@ async function main() {
     assert.deepEqual(peersOf(b), ['node-a', 'node-c']);
   });
 
+  let earlier; // counters at a time that a restart must not take back
   await step('stats need their own token', async () => {
     const text = await (await stats()).text();
     const { now, today, history } = JSON.parse(text);
+    earlier = { today, at: Date.now() };
     assert.equal(now.onlinePeers, 2);
     assert.equal(now.networks, 1);
     assert.equal(now.relayBlocked, false);
@@ -207,9 +209,11 @@ async function main() {
     assert.equal((await stats('', 'x')).status, 404);
   });
 
-  await step('the device list survives hibernation', async () => {
+  await step('the device list and the counters survive hibernation', async () => {
+    const before = (await (await stats()).json()).today;
     await sleep(15_000);
-    const [{ name, devices: list }, ...others] = (await (await stats()).json()).networks;
+    const { today, networks: [{ name, devices: list }, ...others] } = await (await stats()).json();
+    if (today.day === before.day) assert.ok(today.relayedBytes >= before.relayedBytes);
     assert.equal(others.length, 0);
     assert.equal(name, NETWORK);
     assert.deepEqual(list.map((d) => d.ipv4), ['10.144.0.1', '10.144.0.2', '10.144.0.3']);
@@ -259,8 +263,8 @@ async function main() {
   });
 
   await step('clients and counters recover from a relay restart', async () => {
-    const before = (await (await stats()).json()).today;
-    await sleep(6000); // counters are saved after 5s
+    // Counters are saved once a minute, by the first message after that: clients send one every 11s.
+    await sleep(Math.max(0, earlier.at + 80_000 - Date.now()));
     stop(relay);
     await sleep(2000);
     relay = startRelay();
@@ -268,7 +272,7 @@ async function main() {
     await until('b reaches a', 60, fetchThrough(toA));
     await until('b sees a and c', 60, sees(b, 'node-a', 'node-c'));
     const after = (await (await stats()).json()).today;
-    if (after.day === before.day) assert.ok(after.relayedBytes > before.relayedBytes, 'relayed bytes survive');
+    if (after.day === earlier.today.day) assert.ok(after.relayedBytes > earlier.today.relayedBytes, 'relayed bytes survive');
   });
 
   await step('with relaying forbidden data stops, but peers stay known', async () => {

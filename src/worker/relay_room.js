@@ -22,6 +22,7 @@ import { allowControlMessage } from './core/rate_limit.js';
 import { purgeStalePieces } from './core/rpc_merger.js';
 
 const WS_OPEN = 1;
+const PERSIST_INTERVAL_MS = 100;
 
 export class EtWsRelay {
   constructor(state, env) {
@@ -29,26 +30,69 @@ export class EtWsRelay {
     this.env = env;
     this.types = loadProtos();
     this.stats = new Stats(state.storage);
-    // Saving counters is the last thing before hibernation, so it also keeps those of the sockets.
-    this.stats.beforeSave = () => this._openSockets()
-      .filter((ws) => ws.relayedAt >= ws.metaSavedAt).forEach(saveSocketMeta);
     this.ipBans = new IpBans(state.storage);
     this.infoStore = new InfoStore(state.storage, this.types);
     this.offlineDevices = new OfflineDevices(state.storage);
     this.peerManager = new PeerManager(this.infoStore, this.stats, this.offlineDevices);
     this.latencies = new Latencies(this.types, this.peerManager);
 
+    this.persistedAt = 0;
+    this.persistTimer = null;
+
     // Restore sockets after hibernation to keep metadata
     this._openSockets().forEach((ws) => this._restoreSocket(ws));
     this.state.blockConcurrencyWhile(async () => {
-      await this.stats.load();
+      // Also from sockets that are closing: that may be what woke the room.
+      await this.stats.load(this.state.getWebSockets().map((ws) => ws.deserializeAttachment()?.stats).filter(Boolean));
       await this.ipBans.load();
       await this.offlineDevices.load();
-      await this.infoStore.restoreInto(this.peerManager, this.stats.savedAt || Date.now());
+      await this.infoStore.restoreInto(this.peerManager, this.stats.lastActive || Date.now());
     });
   }
 
   async fetch(request) {
+    try {
+      return await this._handleRequest(request);
+    } finally {
+      this._persist();
+    }
+  }
+
+  // Call this after every event. Hibernation drops memory without notice, so what must survive it is
+  // put into the socket attachments, which costs nothing. Only under load, when the last time was
+  // just now, does it wait a moment: a pending timer keeps the room running, and that is billed.
+  _persist() {
+    if (this.persistTimer) return;
+    const wait = this.persistedAt + PERSIST_INTERVAL_MS - Date.now();
+    if (wait <= 0) {
+      this._persistNow();
+      return;
+    }
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this._persistNow();
+    }, wait);
+  }
+
+  _persistNow() {
+    this.persistedAt = Date.now();
+    const sockets = this._openSockets();
+    const { stats } = this;
+    if (stats.isSaveDue()) {
+      stats.save();
+    } else if (stats.seq !== stats.savedSeq && !sockets.some((ws) => ws.stats?.seq === stats.seq)) {
+      // Any open socket will do: when loading, the highest seq wins.
+      if (sockets.length > 0) {
+        sockets[0].stats = stats.snapshot();
+        sockets[0].metaDirty = true;
+      } else {
+        stats.save();
+      }
+    }
+    sockets.filter((ws) => ws.metaDirty).forEach(saveSocketMeta);
+  }
+
+  async _handleRequest(request) {
     this.stats.touch();
     if (isAuthorizedStatsRequest(request, this.env)) return this._statsResponse(request);
     const url = new URL(request.url);
@@ -134,6 +178,14 @@ export class EtWsRelay {
   }
 
   async alarm() {
+    try {
+      await this._sweep();
+    } finally {
+      this._persist();
+    }
+  }
+
+  async _sweep() {
     const now = Date.now();
     this.stats.touch();
     this.stats.samplePeers(this._openSockets().filter((ws) => ws.peerId).length);
@@ -197,7 +249,7 @@ export class EtWsRelay {
       // Frames already in flight when the room closed this socket.
       if (ws.readyState !== WS_OPEN) return;
       ws.lastSeen = Date.now();
-      if (ws.lastSeen - ws.metaSavedAt > 1000) saveSocketMeta(ws);
+      ws.metaDirty = true;
       const header = parseHeader(buffer);
       if (!header) {
         console.error(`[ws] parseHeader failed, len=${buffer.length}`);
@@ -247,6 +299,8 @@ export class EtWsRelay {
     } catch (e) {
       console.error('relay_room message handling error:', e);
       try { ws.close(1011, 'internal error'); } catch (_) { }
+    } finally {
+      this._persist();
     }
   }
 
@@ -269,6 +323,7 @@ export class EtWsRelay {
 
   async webSocketClose(ws) {
     this._drop(ws);
+    this._persist();
   }
 
   async webSocketError(ws) {
@@ -285,7 +340,9 @@ export class EtWsRelay {
     ws.pingedAt = meta.pingedAt || 0;
     ws.relayedBytes = meta.relayedBytes || 0;
     ws.relayedAt = meta.relayedAt || 0;
-    ws.metaSavedAt = 0;
+    ws.pushedAt = meta.pushedAt || 0;
+    ws.stats = meta.stats;
+    ws.metaDirty = false;
     ws.serverSessionId = meta.serverSessionId || randomU64String();
     ws.weAreInitiator = !!meta.weAreInitiator;
   }

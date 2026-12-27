@@ -16,15 +16,27 @@ test('a new day starts with zeros, even if nothing is counted', () => {
   assert.equal(stats.today.blockedPackets, 0);
 });
 
-test('activity is saved even if nothing is counted', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const saved = [];
-  const stats = new Stats({ put: async (_, v) => { saved.push(v); } });
-  stats.touch();
-  stats.touch();
-  t.mock.timers.tick(5000);
-  assert.equal(saved.length, 1);
-  assert.ok(saved[0].savedAt > 0);
+test('the latest of storage and snapshots wins', async () => {
+  const HOUR = 3_600_000;
+  let stored;
+  const storage = { get: async () => stored, put: async (_, v) => { stored = structuredClone(v); } };
+  const stats = new Stats(storage, NOON);
+  stats.add('relayedBytes', 1, NOON - 1);
+  stats.add('relayedBytes', 2, NOON);
+  const older = structuredClone(stats.snapshot(NOON));
+  await stats.save(NOON);
+  stats.add('relayedBytes', 4, NOON + 1);
+  stats.add('relayedBytes', 8, NOON + HOUR);
+  const newer = structuredClone(stats.snapshot(NOON + HOUR));
+
+  const restored = async (snapshots) => {
+    const next = new Stats(storage, NOON + HOUR);
+    await next.load(snapshots, NOON + HOUR);
+    return [next.today.relayedBytes, next.hours.map((h) => h.relayedBytes), next.lastActive];
+  };
+  assert.deepEqual(await restored([]), [3, [1, 2], NOON]);
+  assert.deepEqual(await restored([older]), [3, [1, 2], NOON]);
+  assert.deepEqual(await restored([older, newer]), [15, [1, 6, 8], NOON + HOUR]);
 });
 
 test('counters survive a restart on the same day only', async () => {
@@ -35,10 +47,10 @@ test('counters survive a restart on the same day only', async () => {
   await stats.save();
 
   const sameDay = new Stats(storage, NOON);
-  await sameDay.load(NOON);
+  await sameDay.load([], NOON);
   assert.equal(sameDay.today.blockedPackets, 5);
   const nextDay = new Stats(storage, NEXT_DAY);
-  await nextDay.load(NEXT_DAY);
+  await nextDay.load([], NEXT_DAY);
   assert.equal(nextDay.today.blockedPackets, 0);
 });
 
@@ -54,7 +66,7 @@ test('hourly history covers 24 hours and survives restarts and midnight', async 
   await stats.save();
 
   const nextDay = new Stats(storage, NEXT_DAY);
-  await nextDay.load(NEXT_DAY);
+  await nextDay.load([], NEXT_DAY);
   assert.equal(nextDay.today.relayedBytes, 0);
   assert.equal(nextDay.today.hours, undefined);
   const history = nextDay.history(NEXT_DAY + 1);
@@ -70,7 +82,7 @@ test('hourly history covers 24 hours and survives restarts and midnight', async 
 
 test('counters saved before hourly history existed still load', async () => {
   const stats = new Stats({ get: async () => ({ day: '2026-01-01', blockedPackets: 7 }) }, NOON);
-  await stats.load(NOON);
+  await stats.load([], NOON);
   assert.equal(stats.today.blockedPackets, 7);
   assert.equal(stats.history(NOON).length, 24);
 });

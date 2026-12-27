@@ -3,9 +3,10 @@
 // The counters only hold numbers: no network names, host names, addresses or keys.
 
 const KEY = 'stats';
-// Hibernation drops memory after 10 quiet seconds. Saving this long after the first unsaved count
-// comes before that, and is far cheaper than a write per message.
-const SAVE_DELAY_MS = 5_000;
+// Storage writes are limited per day, so there is one a minute at most while the room is in use.
+// In between, a snapshot in a socket attachment carries the counters across hibernation; only
+// something that also closes the sockets, such as a deployment, loses that last minute.
+const SAVE_INTERVAL_MS = 60_000;
 const HOUR_MS = 3_600_000;
 const HISTORY_HOURS = 24;
 
@@ -29,23 +30,23 @@ export class Stats {
     this.storage = storage;
     this.today = emptyDay(now);
     this.hours = []; // oldest first, only hours in which something happened
-    this.saveTimer = null;
-    this.beforeSave = null;
-    this.savedAt = 0; // when the room was last known to be active
+    this.seq = 0; // grows with every change, also across restarts: the highest one is the latest
+    this.savedSeq = 0; // the one in storage
+    this.savedAt = 0;
+    this.lastActive = 0; // when the room was last known to run, before this start
   }
 
-  // Call this whenever something wakes the room: it starts a new day when due, and sees to it that
-  // savedAt and the peak of the hour are saved even if nothing is counted.
+  // Starts a new day when due.
   touch(now = Date.now()) {
-    if (this.today.day !== dayOf(now)) this.today = emptyDay(now);
-    if (this.storage && !this.saveTimer) {
-      this.saveTimer = setTimeout(() => this.save(), SAVE_DELAY_MS);
-    }
+    if (this.today.day === dayOf(now)) return;
+    this.today = emptyDay(now);
+    this.seq += 1;
   }
 
   add(name, amount = 1, now = Date.now()) {
     this.touch(now);
     this.today[name] += amount;
+    this.seq += 1;
     if (name === 'relayedBytes') this._hour(now).relayedBytes += amount;
   }
 
@@ -59,10 +60,11 @@ export class Stats {
     return current;
   }
 
-  // Not saved by itself: callers have just called touch().
   samplePeers(count, now = Date.now()) {
     const hour = this._hour(now);
-    hour.peakPeers = Math.max(hour.peakPeers, count);
+    if (count <= hour.peakPeers) return;
+    hour.peakPeers = count;
+    this.seq += 1;
   }
 
   // The last 24 hours including the current one, oldest first, with zeros where nothing happened.
@@ -74,20 +76,35 @@ export class Stats {
     });
   }
 
-  async load(now = Date.now()) {
-    const { hours = [], savedAt = 0, ...saved } = (await this.storage.get(KEY)) || {};
-    this.hours = hours;
-    this.savedAt = savedAt;
-    if (saved.day === dayOf(now)) this.today = { ...emptyDay(now), ...saved };
+  // What changed since the last save at most. Small enough for a socket attachment (2 KB): the room
+  // saves every minute while in use, so no more than two hours can have changed.
+  snapshot(now = Date.now()) {
+    return { seq: this.seq, at: now, today: this.today, hours: this.hours.slice(-2) };
   }
 
-  async save() {
-    clearTimeout(this.saveTimer);
-    this.saveTimer = null;
+  // snapshots: those found in socket attachments. The latest one wins if it is newer than storage.
+  async load(snapshots = [], now = Date.now()) {
+    const { hours = [], savedAt = 0, seq = 0, ...saved } = (await this.storage.get(KEY)) || {};
+    this.savedAt = savedAt;
+    this.savedSeq = seq;
+    const latest = snapshots.reduce((a, b) => (b.seq > a.seq ? b : a), { seq, at: savedAt, today: saved, hours: [] });
+    this.seq = latest.seq;
+    this.lastActive = Math.max(savedAt, ...snapshots.map((s) => s.at));
+    this.hours = [...hours.filter((h) => !latest.hours.some((l) => l.start === h.start)), ...latest.hours].slice(-HISTORY_HOURS);
+    if (latest.today.day === dayOf(now)) this.today = { ...emptyDay(now), ...latest.today };
+  }
+
+  isSaveDue(now = Date.now()) {
+    return now - this.savedAt >= SAVE_INTERVAL_MS;
+  }
+
+  async save(now = Date.now()) {
+    this.savedAt = now;
+    this.savedSeq = this.seq;
     try {
-      this.beforeSave?.();
-      await this.storage.put(KEY, { ...this.today, hours: this.hours, savedAt: Date.now() });
+      await this.storage.put(KEY, { ...this.today, hours: this.hours, savedAt: now, seq: this.seq });
     } catch (e) {
+      this.savedSeq = -1; // storage is behind; tried again when the next save is due
       console.error('saving stats failed:', e.message);
     }
   }
