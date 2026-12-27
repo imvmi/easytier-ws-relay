@@ -220,6 +220,18 @@ async function main() {
     }
   });
 
+  await step('the device list tells versions and latencies of direct connections', async () => {
+    const devices = async () => (await (await stats()).json()).networks[0].devices;
+    await until('a and c know their latency', 60, async () => {
+      const [a1, , c1] = await devices();
+      const latency = (d, name) => d.peers.find((p) => p.name === name).latencyMs;
+      return (latency(a1, 'node-c') > 0 && latency(c1, 'node-a') > 0) || [a1.peers, c1.peers];
+    });
+    const list = await devices();
+    for (const d of list) assert.ok(d.version.startsWith(VERSION), d.version);
+    assert.deepEqual(list[1].peers, [{ name: 'node-a', direct: false }, { name: 'node-c', direct: false }]);
+  });
+
   await step('wrong access tokens are counted, in few reports', async () => {
     const before = (await (await stats()).json()).today;
     for (let i = 0; i < 100; i += 1) {
@@ -287,6 +299,13 @@ async function main() {
   await step('a dead client disappears, with those behind it', async () => {
     stop(a.child);
     await until('b sees nobody', 100, sees(b));
+    const [{ devices, offline }] = (await (await stats()).json()).networks;
+    assert.deepEqual(devices.map((d) => d.name), ['node-b']);
+    assert.deepEqual(offline.map((d) => d.name).sort(), ['node-a', 'node-c', 'node-d']);
+    for (const d of offline) {
+      assert.ok(d.ipv4.startsWith('10.144.0.') && d.version.startsWith(VERSION), JSON.stringify(d));
+      assert.ok(Date.now() - d.lastSeen < 180_000, JSON.stringify(d));
+    }
   });
 }
 

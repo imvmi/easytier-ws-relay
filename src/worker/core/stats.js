@@ -37,6 +37,7 @@ export class Stats {
     this.hours = []; // oldest first, only hours in which something happened
     this.saveTimer = null;
     this.beforeSave = null;
+    this.savedAt = 0; // when the room was last known to be active
   }
 
   add(name, amount = 1, now = Date.now()) {
@@ -83,8 +84,9 @@ export class Stats {
   }
 
   async load(now = Date.now()) {
-    const { hours = [], ...saved } = (await this.storage.get(KEY)) || {};
+    const { hours = [], savedAt = 0, ...saved } = (await this.storage.get(KEY)) || {};
     this.hours = hours;
+    this.savedAt = savedAt;
     if (saved.day === dayOf(now)) this.today = { ...emptyDay(now), ...saved };
   }
 
@@ -93,7 +95,7 @@ export class Stats {
     this.saveTimer = null;
     try {
       this.beforeSave?.();
-      await this.storage.put(KEY, { ...this.today, hours: this.hours });
+      await this.storage.put(KEY, { ...this.today, hours: this.hours, savedAt: Date.now() });
     } catch (e) {
       console.error('saving stats failed:', e.message);
     }

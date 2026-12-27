@@ -208,8 +208,8 @@ export function handleRpcReq(ws, header, payload, types, pm) {
   }
 }
 
-// The only answers that arrive here are those to our route updates.
-export function handleRpcResp(ws, header, payload, types) {
+// Answers to our route updates and latency queries.
+export function handleRpcResp(ws, header, payload, types, latencies) {
   try {
     debug(`RpcResp <- from=${header.fromPeerId} to=${header.toPeerId} len=${payload.length} packetType=${header.packetType} forwardCounter=${header.forwardCounter}`);
     const rpcPacket = mergeRpcPieces(ws, types.RpcPacket.decode(payload));
@@ -220,7 +220,9 @@ export function handleRpcResp(ws, header, payload, types) {
       return;
     }
 
-    if (types.RpcResponse.decode(rpcPacket.body).error.length > 0) {
+    const { error, response } = types.RpcResponse.decode(rpcPacket.body);
+    if (latencies.handleResponse(ws.groupKey, header.fromPeerId, rpcPacket.transactionId, response)) return;
+    if (error.length > 0) {
       console.warn(`RpcResp error from ${header.fromPeerId}`);
     }
   } catch (e) {

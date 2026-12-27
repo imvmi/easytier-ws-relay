@@ -15,6 +15,8 @@ import { releaseSocket, saveSocketMeta } from './core/socket_meta.js';
 import { debug } from './core/debug.js';
 import { Stats, toPrometheus } from './core/stats.js';
 import { IpBans } from './core/ip_bans.js';
+import { Latencies } from './core/latencies.js';
+import { OfflineDevices } from './core/offline_devices.js';
 import { InfoStore } from './core/info_store.js';
 import { allowControlMessage } from './core/rate_limit.js';
 import { purgeStalePieces } from './core/rpc_merger.js';
@@ -33,15 +35,18 @@ export class EtWsRelay {
     this.relayBlocked = BLOCK_RELAY_DATA;
     this.ipBans = new IpBans(state.storage);
     this.infoStore = new InfoStore(state.storage, this.types);
-    this.peerManager = new PeerManager(this.infoStore, this.stats);
+    this.offlineDevices = new OfflineDevices(state.storage);
+    this.peerManager = new PeerManager(this.infoStore, this.stats, this.offlineDevices);
+    this.latencies = new Latencies(this.types, this.peerManager);
 
     // Restore sockets after hibernation to keep metadata
     this._openSockets().forEach((ws) => this._restoreSocket(ws));
     this.state.blockConcurrencyWhile(async () => {
       await this.stats.load();
       await this.ipBans.load();
+      await this.offlineDevices.load();
       this._updateRelayBlock();
-      await this.infoStore.restoreInto(this.peerManager);
+      await this.infoStore.restoreInto(this.peerManager, this.stats.savedAt || Date.now());
     });
   }
 
@@ -83,7 +88,9 @@ export class EtWsRelay {
     await this._scheduleSweep();
   }
 
-  _statsResponse(request) {
+  async _statsResponse(request) {
+    const wantsPrometheus = new URL(request.url).searchParams.get('format') === 'prometheus';
+    const latencies = wantsPrometheus ? new Map() : await this.latencies.queryAll();
     const sockets = this._openSockets();
     const peers = sockets.filter((ws) => ws.peerId);
     this.stats.samplePeers(peers.length);
@@ -98,13 +105,13 @@ export class EtWsRelay {
       },
       today: this.stats.today,
       history: this.stats.history(),
-      networks: this.peerManager.listDevices(),
+      networks: this.peerManager.listDevices(latencies),
       config: {
         blockRelayData: BLOCK_RELAY_DATA,
       },
     };
     const headers = { 'Cache-Control': 'no-store' };
-    if (new URL(request.url).searchParams.get('format') === 'prometheus') {
+    if (wantsPrometheus) {
       return new Response(toPrometheus(snapshot), { headers: { ...headers, 'Content-Type': 'text/plain; version=0.0.4' } });
     }
     return Response.json(snapshot, { headers });
@@ -237,8 +244,11 @@ export class EtWsRelay {
         handleHandshake(ws, header, payload, this.types, this.peerManager);
         return;
       }
-      // Only the authenticated peer itself may talk to the server.
-      if (!ws.peerId || header.fromPeerId !== ws.peerId) {
+      // Only the authenticated peer itself may talk to the server. A peer behind it may just answer
+      // the latency query, which is matched against the peer that was asked.
+      const isAnswerFromBehind = header.packetType === PacketType.RpcResp && header.toPeerId === MY_PEER_ID
+        && this.peerManager.isBehind(ws.groupKey, header.fromPeerId, ws.peerId);
+      if (!ws.peerId || (header.fromPeerId !== ws.peerId && !isAnswerFromBehind)) {
         console.warn(`[ws] drop packet type=${header.packetType} from=${header.fromPeerId} authenticated=${ws.peerId}`);
         return;
       }
@@ -247,7 +257,7 @@ export class EtWsRelay {
       } else if (header.toPeerId === MY_PEER_ID && header.packetType === PacketType.RpcReq) {
         handleRpcReq(ws, header, payload, this.types, this.peerManager);
       } else if (header.toPeerId === MY_PEER_ID && header.packetType === PacketType.RpcResp) {
-        handleRpcResp(ws, header, payload, this.types);
+        handleRpcResp(ws, header, payload, this.types, this.latencies);
       }
     } catch (e) {
       console.error('relay_room message handling error:', e);

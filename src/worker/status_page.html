@@ -92,6 +92,9 @@
   #devices td:first-child { overflow-wrap: anywhere; min-width: 110px; }
   #devices small { display: block; color: var(--ink-2); }
   #devices th, #devices td:not(:first-child) { white-space: nowrap; }
+  #devices .offline, #devices .offline small { color: var(--ink-2); }
+  #devices .peer { max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+  #devices .peer.blocked::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warn); }
   summary { cursor: pointer; }
   .table { overflow-x: auto; margin-top: 10px; }
   table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
@@ -105,11 +108,11 @@
     .tile:nth-child(n+4) { grid-column: span 3; }
     .two, .three { grid-template-columns: 1fr; }
   }
-  @media (max-width: 900px) {
+  @media (max-width: 1000px) {
     #devices tr:first-child { display: none; }
     #devices tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 16px; padding: 10px 0; border-top: 1px solid var(--line); }
     #devices td { display: flex; justify-content: space-between; border: 0; padding: 0; }
-    #devices td:nth-child(-n+4) { grid-column: 1 / -1; }
+    #devices td:nth-child(-n+5), #devices td.wide { grid-column: 1 / -1; }
     #devices td:first-child { display: block; font-weight: 600; }
     #devices small { font-weight: 400; }
     #devices td::before { content: attr(data-label); color: var(--ink-2); }
@@ -384,15 +387,60 @@ const NAT_TYPES = {
   SymUdpFirewall: ['很难直连', '对称型 UDP 防火墙'],
 };
 
+// '2.7.2-2d5d1c9e' -> [2, 7, 2]
+const versionOf = (version) => version.split('-')[0].split('.').map(Number);
+const isOlder = (a, b) => {
+  const [x, y] = [versionOf(a), versionOf(b)];
+  const i = x.findIndex((n, k) => n !== y[k]);
+  return i >= 0 && x[i] < y[i];
+};
+
+// Time today, else with the date.
+function moment(time) {
+  const date = new Date(time);
+  const isToday = date.toDateString() === new Date().toDateString();
+  return isToday ? clock(time) : `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${clock(time)}`;
+}
+
+function deviceName(device, newest) {
+  const cell = element('td', device.name || '（未上报名称）');
+  if (device.version) {
+    const outdated = isOlder(device.version, newest);
+    cell.append(element('small', `EasyTier ${device.version.split('-')[0]}${outdated ? '，可升级' : ''}`));
+  }
+  return cell;
+}
+
+// The label is shown instead of the table header on phones.
+function valueCell(label, value) {
+  const cell = element('td');
+  const content = element('span');
+  content.append(...[value].flat());
+  cell.append(content);
+  cell.dataset.label = label;
+  return cell;
+}
+
+function peerLines(device, others) {
+  if (others === 0) return '—';
+  return [`${device.directPeers} / ${others}`, ...device.peers.map((p) => {
+    const state = !p.direct ? '未直连' : p.latencyMs ? `${p.latencyMs} ms` : '直连';
+    const line = element('small', `${p.name || '（未上报名称）'}：${state}`, p.direct ? 'peer' : 'peer blocked');
+    line.title = line.textContent;
+    return line;
+  })];
+}
+
 function renderDevices(networks) {
   const labels = ['设备', '虚拟 IP', '子网代理', '网络类型', '在线时长', '直连设备', '近 5 分钟', '中继流量'];
-  const parts = networks.map(({ name: network, devices }) => {
+  const parts = networks.map(({ name: network, devices, offline }) => {
+    const newest = [...devices, ...offline].map((d) => d.version).filter(Boolean).reduce((a, b) => (isOlder(a, b) ? b : a), '');
     const table = element('table');
     const head = element('tr');
     head.append(...labels.map((h) => element('th', h)));
     table.append(head, ...devices.map((d) => {
       const row = element('tr');
-      const name = element('td', d.name || '（未上报名称）');
+      const name = deviceName(d, newest);
       if (d.via !== undefined) name.append(element('small', `经 ${d.via || '其他设备'} 接入`));
       const others = devices.length - 1;
       const cells = d.via !== undefined ? ['—', '—', '—']
@@ -400,20 +448,20 @@ function renderDevices(networks) {
       const [ease, kind] = NAT_TYPES[d.natType] || NAT_TYPES.Unknown;
       const nat = [ease, element('small', kind)];
       const subnets = d.subnets.length > 0 ? d.subnets.map((s) => element('div', s)) : '无';
-      const values = [d.ipv4 || '未设置', subnets, nat, cells[0], others > 0 ? `${d.directPeers} / ${others}` : '—', cells[1], cells[2]];
-      row.append(name, ...values.map((value, column) => {
-        const cell = element('td');
-        const content = element('span');
-        content.append(...[value].flat());
-        cell.append(content);
-        cell.dataset.label = labels[column + 1]; // shown instead of the header on phones
-        return cell;
-      }));
+      const values = [d.ipv4 || '未设置', subnets, nat, cells[0], peerLines(d, others), cells[1], cells[2]];
+      row.append(name, ...values.map((value, column) => valueCell(labels[column + 1], value)));
+      row.children[labels.indexOf('直连设备')].classList.add('wide');
+      return row;
+    }), ...offline.map((d) => {
+      const row = element('tr', undefined, 'offline');
+      const status = valueCell('状态', `离线，最后在线 ${moment(d.lastSeen)}`);
+      status.colSpan = labels.length - 2;
+      row.append(deviceName(d, newest), valueCell('虚拟 IP', d.ipv4 || '未设置'), status);
       return row;
     }));
     const wrap = element('div', undefined, 'table');
     wrap.append(table);
-    return [element('h3', `网络 ${network || '（未命名）'}，${devices.length} 台设备`), wrap];
+    return [element('h3', `网络 ${network || '（未命名）'}，${devices.length} 台在线${offline.length > 0 ? `，${offline.length} 台离线` : ''}`), wrap];
   }).flat();
   $('devices').replaceChildren(...(parts.length > 0 ? parts : [element('p', '目前没有设备在线。', 'muted')]));
 }
