@@ -56,8 +56,4 @@ export const BLOCK_RELAY_DATA = process.env.EASYTIER_BLOCK_RELAY_DATA === '1';
 const RELAYED_CONTROL_TYPES = new Set([PacketType.Ping, PacketType.Pong, PacketType.RpcReq, PacketType.RpcResp]);
 export const mayRelay = (packetType, blockData) => !blockData || RELAYED_CONTROL_TYPES.has(packetType);
 
-// Durable Object requests per UTC day; relaying data stops at 90% of it, so that the control
-// messages needed for direct connections survive. The default is Cloudflare's free quota.
-export const DAILY_REQUEST_LIMIT = limit(process.env.EASYTIER_DAILY_REQUEST_LIMIT, 100_000);
-
 export const MAX_FORWARD_COUNTER = 7; // same hop limit as official nodes
