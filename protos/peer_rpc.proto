@@ -12,6 +12,7 @@ message RoutePeerInfo {
   common.UUID inst_id = 2;
   uint32 cost = 3;
   optional common.Ipv4Addr ipv4_addr = 4;
+  repeated string proxy_cidrs = 5;
   optional string hostname = 6;
   common.NatType udp_nat_type = 7;
   common.Timestamp last_update = 8;

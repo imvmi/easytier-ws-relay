@@ -22,6 +22,12 @@ function makeInstId() {
 
 const formatIpv4 = (addr) => [24, 16, 8, 0].map((shift) => (addr >>> shift) & 255).join('.');
 
+// The subnets a device shares, after its own mapping if it maps them. Clients leave out the /32 of a
+// single address.
+const MAX_LISTED_SUBNETS = 200;
+const formatSubnets = (cidrs = []) => cidrs.slice(0, MAX_LISTED_SUBNETS)
+  .map((cidr) => (cidr.includes('/') ? cidr : `${cidr}/32`).slice(0, 64));
+
 // The server's own versions must keep growing across hibernation, or clients ignore its updates as
 // outdated.
 const nextVersion = (current) => Math.max((current || 0) + 1, Math.floor(Date.now() / 1000));
@@ -183,8 +189,8 @@ export class PeerManager {
     return !!this.routeTo(groupKey, peerId);
   }
 
-  // For the owner's device list, as the devices announced themselves. ipv4 is the address inside the
-  // network; public addresses, ids and the digest of the network secret stay out of it.
+  // For the owner's device list, as the devices announced themselves. ipv4 and subnets are
+  // addresses inside the network; public addresses, ids and the digest of the network secret stay out of it.
   listDevices() {
     return [...this.peersByGroup.entries()].filter(([, peers]) => peers.size > 0).map(([groupKey, peers]) => {
       const infos = this._getPeerInfosMap(groupKey, false);
@@ -198,6 +204,7 @@ export class PeerManager {
         const device = {
           name: nameOf(pid),
           ipv4: info?.ipv4Addr ? formatIpv4(info.ipv4Addr.addr) : '',
+          subnets: formatSubnets(info?.proxyCidrs),
           natType: NatType[info?.udpNatType] || 'Unknown',
           directPeers: [...ids].filter((other) => other !== pid
             && (neighbors.get(pid).has(other) || neighbors.get(other).has(pid))).length,

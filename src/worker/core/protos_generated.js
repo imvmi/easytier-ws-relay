@@ -13,6 +13,7 @@ export const peer_rpc = $root.peer_rpc = (() => {
     peer_rpc.RoutePeerInfo = (function() {
 
         const RoutePeerInfo = function (properties) {
+            this.proxyCidrs = [];
             if (properties)
                 for (let keys = $Object.keys(properties), i = 0; i < keys.length; ++i)
                     if (properties[keys[i]] != null && keys[i] !== "__proto__")
@@ -23,6 +24,7 @@ export const peer_rpc = $root.peer_rpc = (() => {
         RoutePeerInfo.prototype.instId = null;
         RoutePeerInfo.prototype.cost = 0;
         RoutePeerInfo.prototype.ipv4Addr = null;
+        RoutePeerInfo.prototype.proxyCidrs = $util.emptyArray;
         RoutePeerInfo.prototype.hostname = null;
         RoutePeerInfo.prototype.udpNatType = 0;
         RoutePeerInfo.prototype.lastUpdate = null;
@@ -61,6 +63,9 @@ export const peer_rpc = $root.peer_rpc = (() => {
                 writer.uint32(24).uint32(message.cost);
             if (message.ipv4Addr != null && $Object.hasOwnProperty.call(message, "ipv4Addr"))
                 $root.common.Ipv4Addr.encode(message.ipv4Addr, writer.uint32(34).fork(), _depth + 1).ldelim();
+            if (message.proxyCidrs != null && message.proxyCidrs.length)
+                for (let i = 0; i < message.proxyCidrs.length; ++i)
+                    writer.uint32(42).string(message.proxyCidrs[i]);
             if (message.hostname != null && $Object.hasOwnProperty.call(message, "hostname"))
                 writer.uint32(50).string(message.hostname);
             if (message.udpNatType != null && $Object.hasOwnProperty.call(message, "udpNatType") && message.udpNatType !== 0)
@@ -139,6 +144,14 @@ export const peer_rpc = $root.peer_rpc = (() => {
                             break;
                         message.ipv4Addr = $root.common.Ipv4Addr.decode(reader, reader.size(), $undefined, _depth + 1, message.ipv4Addr);
                         message._ipv4Addr = "ipv4Addr";
+                        continue;
+                    }
+                case 5: {
+                        if (wireType !== 2)
+                            break;
+                        if (!(message.proxyCidrs && message.proxyCidrs.length))
+                            message.proxyCidrs = [];
+                        message.proxyCidrs.push(reader.stringVerify());
                         continue;
                     }
                 case 6: {
